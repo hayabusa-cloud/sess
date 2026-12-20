@@ -10,20 +10,15 @@ import (
 	"code.hybscloud.com/sess"
 )
 
-func TestSerialMonotonic(t *testing.T) {
-	epA1, _ := sess.New()
-	epA2, _ := sess.New()
-	epA3, _ := sess.New()
-
-	s1 := epA1.Serial()
-	s2 := epA2.Serial()
-	s3 := epA3.Serial()
-
-	if s1 >= s2 {
-		t.Fatalf("serials not increasing: %d >= %d", s1, s2)
-	}
-	if s2 >= s3 {
-		t.Fatalf("serials not increasing: %d >= %d", s2, s3)
+func TestSerialSequence(t *testing.T) {
+	first, _ := sess.New()
+	want := first.Serial()
+	for range 2 {
+		want++
+		next, _ := sess.New()
+		if got := next.Serial(); got != want {
+			t.Fatalf("Serial() = %d, want %d", got, want)
+		}
 	}
 }
 

@@ -24,6 +24,8 @@ The recipient may dequeue before the sender’s `Advance` returns. Plan how to f
 
 In the [print approval example](../approval_example_test.go), one goroutine drives the editor and printer in short turns. Each draft has a private session. The editor sends one endpoint to the printer with the text and keeps the other for the decision and receipt. The reviewer sees only the text.
 
+The editor [compares draft pointers](../approval_example_test.go#L62) to decide which draft is current. A [session serial](../serial.go#L9) can repeat while an older draft is still active.
+
 | Event | Editor’s next step |
 |---|---|
 | The inbox is full | Retry the same send after a dequeue or discard it to abandon the proposal. The previous draft stays current. |

@@ -6,14 +6,13 @@ package sess
 
 import "code.hybscloud.com/atomix"
 
-// Serial is a monotonically increasing session identifier.
-// Each call to New assigns the next serial value.
+// Serial is the sequence number shared by both endpoints of a session.
+// Each call to [New] advances a process-wide counter by one modulo 2³².
+// Zero is valid, and two live sessions can have the same serial.
 type Serial = uint32
 
-// counter is the global monotonic counter for session serials.
 var counter atomix.Uint32
 
-// nextSerial returns the next monotonically increasing serial.
 func nextSerial() Serial {
 	return counter.Add(1)
 }
