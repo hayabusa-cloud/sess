@@ -1,7 +1,7 @@
 # Stepping a session
 
 [Advance.tla](Advance.tla) models two owners calling [`Advance`](../step.go#L27)
-independently. It uses the protocol from [the FIFO test](../property_test.go#L19)
+independently. It uses the protocol from [the FIFO test](../property_test.go#L18)
 with five payloads. The sender repeats `SelectL` and `Send` five times, then
 ends the stream with `SelectR`. The receiver calls `Offer` for each choice
 and `Recv` on each left branch.
@@ -33,9 +33,13 @@ TLC checks four properties.
 
 The model treats queue operations as atomic and identifies each suspension
 by role and position. Go tests check suspension identity on retry for
-[receives](../step_test.go#L201), [sends](../step_test.go#L259) and
-[selections](../step_test.go#L315). The model stops at the final offer.
-It omits local close, errors, cancellation and the Go memory model.
+[receives](../step_test.go#L201), [sends](../step_test.go#L258) and
+[selections](../step_test.go#L309).
+
+The model stops at the final offer. It omits local close, errors,
+cancellation and the Go memory model. A separate [Go test](../property_test.go#L52)
+checks that the peer can still receive queued payloads in order after
+the sender throws.
 
 ## Run
 

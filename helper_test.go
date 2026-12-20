@@ -40,3 +40,13 @@ func advanceOne[R any](t *testing.T, ep *sess.Endpoint, op kont.Expr[R]) R {
 	}
 	return value
 }
+
+func requireEmptyPayloadQueue(t *testing.T, receiver *sess.Endpoint) {
+	t.Helper()
+	_, pending := sess.Step(kont.ExprPerform(sess.Recv[any]{}))
+	got, retry, err := sess.Advance(receiver, pending)
+	if !iox.IsWouldBlock(err) || retry != pending {
+		t.Fatalf("receive after delivery returned (%v, %p, %v), want an empty queue", got, retry, err)
+	}
+	pending.Discard()
+}
