@@ -362,6 +362,9 @@ func TestStepErrorThrow(t *testing.T) {
 	if msg, ok := result.GetLeft(); !ok || msg != cause || next != nil || err != nil {
 		t.Fatalf("AdvanceError got (%v, %v, %v), want Left(%q) and completion", result, next, err, cause)
 	}
+	if _, _, ok := pending.TryResume(0); ok {
+		t.Fatal("AdvanceError did not discard the Throw suspension")
+	}
 }
 
 func TestAdvanceErrorWouldBlock(t *testing.T) {
