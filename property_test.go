@@ -5,107 +5,108 @@
 package sess_test
 
 import (
-	"reflect"
+	"fmt"
+	"slices"
 	"testing"
 	"testing/quick"
 
+	"code.hybscloud.com/iox"
 	"code.hybscloud.com/kont"
 	"code.hybscloud.com/sess"
 )
 
-// TestPropertyTransportFIFO proves that for any arbitrarily generated sequence
-// of integers, the session transport guarantees strict FIFO delivery without
-// loss, duplication, or reordering.
 func TestPropertyTransportFIFO(t *testing.T) {
-
-	// The property function receives an arbitrary slice of integers.
 	propertyFIFO := func(payload []int) bool {
-		// Sender: iterates through the payload, sending each element.
+		// Each left choice announces one payload. The right choice ends the stream.
 		sender := sess.Loop(payload, func(s []int) kont.Eff[kont.Either[[]int, struct{}]] {
 			if len(s) == 0 {
-				// Signal end of payload
 				return sess.SelectRThen(sess.CloseDone(kont.Right[[]int, struct{}](struct{}{})))
 			}
-			// Signal more data and send it
 			return sess.SelectLThen(
 				sess.SendThen(s[0], kont.Pure(kont.Left[[]int, struct{}](s[1:]))),
 			)
 		})
 
-		// Receiver: collects elements until the sender signals end of payload.
 		receiver := sess.Loop(make([]int, 0, len(payload)), func(acc []int) kont.Eff[kont.Either[[]int, []int]] {
 			return sess.OfferBranch(
-				// Left branch: more data
 				func() kont.Eff[kont.Either[[]int, []int]] {
 					return sess.RecvBind(func(n int) kont.Eff[kont.Either[[]int, []int]] {
 						return kont.Pure(kont.Left[[]int, []int](append(acc, n)))
 					})
 				},
-				// Right branch: end of payload
 				func() kont.Eff[kont.Either[[]int, []int]] {
 					return sess.CloseDone(kont.Right[[]int, []int](acc))
 				},
 			)
 		})
 
-		// Run the session pair.
-		_, received := sess.Run[struct{}, []int](sender, receiver)
-
-		// Verification: the received sequence must exactly match the sent payload.
-		// Use reflect.DeepEqual to correctly handle empty vs nil slices.
-		if len(payload) == 0 && len(received) == 0 {
-			return true
-		}
-		return reflect.DeepEqual(payload, received)
+		_, received := sess.Run(sender, receiver)
+		return slices.Equal(payload, received)
 	}
 
-	// testing/quick generates arbitrary slices and checks the property.
 	if err := quick.Check(propertyFIFO, nil); err != nil {
 		t.Error(err)
 	}
 }
 
-// TestPropertyErrorShortCircuit proves that an error thrown at any arbitrary point
-// in a session protocol always cleanly short-circuits the session and returns
-// the exact error value as the Left branch of the Either result.
 func TestPropertyErrorShortCircuit(t *testing.T) {
+	const capacity = 4
 
-	propertyError := func(throwAt uint) bool {
-		throwMsg := "forced_error"
-		n := throwAt % 3
+	// Cover an immediate throw, a full queue and repeated retries across wraparound.
+	for n := uint(0); n <= 2*capacity+1; n++ {
+		t.Run(fmt.Sprintf("sends=%d", n), func(t *testing.T) {
+			cause := t.Name()
+			throw := kont.ThrowError[string, string](cause)
+			protocol := sess.ExprLoop(uint(0), func(i uint) kont.Expr[kont.Either[uint, string]] {
+				if i == n {
+					return sess.Reify(kont.Map(throw, func(value string) kont.Either[uint, string] {
+						t.Fatal("resumed past Throw")
+						return kont.Right[uint](value)
+					}))
+				}
+				return sess.ExprSendThen(i, kont.ExprReturn(kont.Left[uint, string](i+1)))
+			})
 
-		sender := sess.ExprLoop(uint(0), func(i uint) kont.Expr[kont.Either[uint, string]] {
-			if i == n {
-				// Eager error short-circuit: map ThrowError to the expected type
-				throwEff := kont.ThrowError[string, string](throwMsg)
-				mappedThrow := kont.Map(throwEff, func(s string) kont.Either[uint, string] {
-					return kont.Right[uint, string](s)
-				})
-				return sess.Reify(mappedThrow)
+			sender, peer := sess.New()
+			recv := kont.ExprPerform(sess.Recv[uint]{})
+			var received uint
+			receive := func() {
+				t.Helper()
+				if got := advanceOne(t, peer, recv); got != received {
+					t.Fatalf("received %d, want %d", got, received)
+				}
+				received++
 			}
-			return sess.ExprSendThen(i, kont.ExprReturn(kont.Left[uint, string](i+1)))
+
+			_, pending := sess.StepError[string](protocol)
+			if pending == nil {
+				t.Fatal("protocol returned before Throw")
+			}
+			for sent := range n {
+				if sent-received == capacity {
+					_, retry, err := sess.AdvanceError[string](sender, pending)
+					if !iox.IsWouldBlock(err) || retry != pending {
+						t.Fatalf("full queue returned (%p, %v), want original send and backpressure", retry, err)
+					}
+					receive()
+				}
+				_, next, err := sess.AdvanceError[string](sender, pending)
+				if err != nil || next == nil {
+					t.Fatalf("send %d returned (%p, %v), want another operation", sent, next, err)
+				}
+				pending = next
+			}
+
+			result, next, err := sess.AdvanceError[string](sender, pending)
+			if msg, ok := result.GetLeft(); !ok || msg != cause || next != nil || err != nil {
+				t.Fatalf("Throw returned (%v, %p, %v), want Left(%q) and completion", result, next, err, cause)
+			}
+
+			// A throw leaves earlier sends available to the peer.
+			for received < n {
+				receive()
+			}
+			requireEmptyPayloadQueue(t, peer)
 		})
-
-		// evaluate using StepError and AdvanceError until completion or suspension
-		result, susp := sess.StepError[string, string](sender)
-
-		// advance n times
-		ep, _ := sess.New()
-
-		for susp != nil {
-			var err error
-			result, susp, err = sess.AdvanceError[string](ep, susp)
-			if err != nil {
-				// queue full, just retry
-				continue
-			}
-		}
-
-		errVal, isErr := result.GetLeft()
-		return isErr && errVal == throwMsg
-	}
-
-	if err := quick.Check(propertyError, nil); err != nil {
-		t.Error(err)
 	}
 }

@@ -222,7 +222,6 @@ func TestAdvanceWouldBlock(t *testing.T) {
 
 func TestStepAdvanceSelectOfferRight(t *testing.T) {
 	skipRace(t)
-	// SelectR via stepping — covers SelectR.TryDispatchSession and Offer right branch
 	epA, epB := sess.New()
 
 	selector := sess.ExprSelectRThen(
@@ -296,19 +295,14 @@ func checkSendRetry[T any](t *testing.T, send sess.Send[T], payload []byte) floa
 			t.Fatalf("received %d, want %d", got, want)
 		}
 	}
-	recv := kont.ExprPerform(sess.Recv[[]byte]{})
-	got := advanceOne(t, receiver, recv)
+	got := advanceOne(t, receiver, kont.ExprPerform(sess.Recv[[]byte]{}))
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("received %q, want %q", got, payload)
 	}
 	if cap(got) != cap(payload) || &got[0] != &payload[0] {
 		t.Fatalf("received slice capacity %d at %p, want %d at %p", cap(got), got, cap(payload), payload)
 	}
-	_, empty := sess.Step(recv)
-	if _, next, err := sess.Advance(receiver, empty); next != empty || !iox.IsWouldBlock(err) {
-		t.Fatalf("receive after delivery returned (%p, %v), want an empty queue", next, err)
-	}
-	empty.Discard()
+	requireEmptyPayloadQueue(t, receiver)
 	return allocs
 }
 
