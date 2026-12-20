@@ -1,3 +1,5 @@
+# sess
+
 [![Go Reference](https://pkg.go.dev/badge/code.hybscloud.com/sess.svg)](https://pkg.go.dev/code.hybscloud.com/sess)
 [![Benchmarks](https://github.com/hayabusa-cloud/sess/actions/workflows/benchmarks.yml/badge.svg)](https://github.com/hayabusa-cloud/sess/actions/workflows/benchmarks.yml)
 [![Coverage Status](https://codecov.io/gh/hayabusa-cloud/sess/graph/badge.svg)](https://codecov.io/gh/hayabusa-cloud/sess)
@@ -5,113 +7,61 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | **日本語** | [Français](README.fr.md)
 
-# sess
-
-通信する双方は、やり取りするメッセージの型と順序をそろえておく必要があります。`sess` には **Cont** と **Expr** という二つの世界があり、どちらでも同じロールのプロトコルを Go で記述できます。
+Go で記述する型付きの二者間通信プロトコル。
 
 ## 概要
 
-`sess` はプロトコルの各操作を [kont](https://code.hybscloud.com/kont) の代数的エフェクトとして表します。各ロールは値を送受信し、分岐を選んだり相手の選択に従ったりし、自分のエンドポイントを閉じることができます。
+`sess` は、容量に上限のあるメモリ内キューでやり取りする二者の振る舞いを記述し、実行するための Go パッケージです。各参加者の振る舞いを表すプログラムを*ロール*と呼びます。ロールには、次に何を送受信するか、どの分岐を選ぶかを記述します。
 
-Go の関数を組み合わせてロールを記述するには、**Cont**（`kont.Eff[A]`）を使います。`RecvBind` は受信した値を関数に渡し、その関数がロールの残りのプロトコルを返します。`Run` は両方のロールを実行します。相手側が別に動作している場合は、`Exec` で片方のエンドポイントを実行します。
-
-残りの処理を明示的な継続フレームで表すには、**Expr**（`kont.Expr[A]`）を使います。`io_uring` のイベントループなどのドライバは `kont.Step(cont)` または `sess.Step(expr)` を呼び出せます。どちらも結果またはサスペンションを返します。セッション操作が保留中なら、そのサスペンションを `sess.Advance` に渡します。受信時に `iox.ErrWouldBlock` が返ったら、同じサスペンションを保持し、相手が値を送信してから再試行します。
-
-次の二つは同じ受信ロールです。どちらも `int` を受信し、自分の側で `Close` を実行してから受信値を返します。送信ロールと組み合わせて、Cont では `Run`、Expr では `RunExpr` で実行します。
-
-```go
-contReceiver := sess.RecvBind(sess.CloseDone[int])
-exprReceiver := sess.ExprRecvBind(sess.ExprCloseDone[int])
-```
-
-## 合成境界
-
-エンドポイントは、容量に上限のあるキューを通じて値や分岐の選択をやり取りします。満杯のキューへの追加や空のキューからの取り出しを試みると、`iox.ErrWouldBlock` が返ります。ドライバは `takt` でバックエンドの完了を要求に対応付け、`tempo` でイベント履歴を追跡し、`cove` で試行のたびに現在のコンテキストを確認できます。エンドポイントのトランスポートでは `iox.ErrMore` をディスパッチャのエラーとして扱います。
-
-## インストール
-
-```bash
-go get code.hybscloud.com/sess
-```
-
-Go 1.27+ が必要です。
-
-## セッション操作
-
-Go は各操作のペイロードと応答の型を検査します。各送信には、その段階で送り得るすべての値 `v` について型アサーション `v.(T)` が成功する `Recv[T]` を対応させます。たとえば、`Send[any]` で送った `[]byte` は `Recv[[]byte]` で受け取れます。分岐の選択には相手側の `Offer` を対応させます。データと分岐の選択は別々のキューを通るため、両者の操作順序が食い違っていても実行が完了することがあります。
-
-| 操作 | 双対 | バックプレッシャー |
-|------|------|-------------|
-| `Send[T]` — 値を送信 | `Recv[T]` — 値を受信 | `iox.ErrWouldBlock` |
-| `SelectL` / `SelectR` — 分岐を選択 | `Offer` — ピアの選択に従う | `iox.ErrWouldBlock` |
-| `Close` — 自分の側の終了を通知 | `Close` | しない |
-
-## 使い方
-
-両方のロールを 1 つのゴルーチンで実行する場合は `Run`、外部で管理する片側のエンドポイントには `Exec`、ドライバが再試行のタイミングを決める場合は `Step` と `Advance` を使用します。
-
-### 送受信
-
-送信に成功するとペイロードがキューに入ります。相手側で処理が終わったことを送信側が知る必要がある場合は、処理後に相手側から確認応答を返すようにします。
+クライアントが整数を送り、サーバーが受け取る例を考えます。`SendThen` は送信後の処理を指定します。`RecvBind` は受け取った値を関数に渡し、その関数がサーバーの後続処理を組み立てます。`Run` は両方のロールを接続し、それぞれの実行結果を返します。
 
 ```go
 client := sess.SendThen(42, sess.CloseDone("ok"))
 server := sess.RecvBind(func(n int) kont.Eff[string] {
 	return sess.CloseDone(fmt.Sprintf("got %d", n))
 })
-a, b := sess.Run(client, server) // "ok", "got 42"
-```
-
-Expr 版：`ExprSendThen`、`ExprRecvBind`、`ExprCloseDone`、`RunExpr`。
-
-### 分岐
-
-一方が分岐を選択し、デュアル側が両方の分岐を提供して選択に従います。
-
-```go
-client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
-server := sess.OfferBranch(
-	func() kont.Eff[string] {
-		return sess.RecvBind(func(n int) kont.Eff[string] {
-			return sess.CloseDone(fmt.Sprintf("left %d", n))
-		})
-	},
-	func() kont.Eff[string] { return sess.CloseDone("right") },
-)
 a, b := sess.Run(client, server)
+fmt.Println(a, b) // ok got 42
 ```
 
-### 再帰プロトコル
+`"ok"` はクライアント自身が返した値です。送信の成功は、`42` がキューに入ったことを意味します。サーバーでの処理完了を確認するには、[データを使い終えた時点でサーバーから応答を返します](example_test.go#L16)。
 
-繰り返すプロトコルは `Loop` と `Either` を使用します：`Left` はループを継続し、`Right` は終了します。
+同じロールをアプリケーションのイベントループから実行することもできます。キューが空または満杯で先に進めないときは、保留中の操作とその後の処理をまとめて*サスペンション*に保持します。ドライバーは相手に実行の機会を与えてから、すでに送った値を再送することなく、保留中の操作だけを再試行できます。
+
+## インストール
+
+```sh
+go get code.hybscloud.com/sess
+```
+
+Go 1.27 以降が必要です。本番用のビルドとベンチマークには [Atomix Go](https://github.com/hayabusa-cloud/go/releases) を使用してください。
+
+以下の例では `fmt`、`code.hybscloud.com/sess`、[kont](https://code.hybscloud.com/kont)、[iox](https://code.hybscloud.com/iox) を使用します。
+
+## 実行モデル
+
+セッションの各操作は `kont` の代数的エフェクトです。ロールが操作を要求し、実行側がその応答を返します。**Cont**（`kont.Eff[A]`）は後続処理を Go の関数で記述し、**Expr**（`kont.Expr[A]`）は明示的なフレームに保存します。次の二つの受信側ロールはどちらも、自分のエンドポイントを閉じて受信した整数を返します。
 
 ```go
-counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
-	if i >= 3 {
-		return sess.CloseDone(kont.Right[int, string]("done"))
-	}
-	return sess.SendThen(i, kont.Pure(kont.Left[int, string](i+1)))
-})
+contReceiver := sess.RecvBind(sess.CloseDone[int])
+exprReceiver := sess.ExprRecvBind(sess.ExprCloseDone[int])
+
+_, a := sess.Run(sess.SendThen(42, sess.CloseDone("ok")), contReceiver)
+_, b := sess.RunExpr(sess.ExprSendThen(42, sess.ExprCloseDone("ok")), exprReceiver)
+fmt.Println(a, b) // 42 42
 ```
 
-### 委譲
+| 実行方法 | Cont | Expr |
+|---|---|---|
+| エンドポイントのペアを作成し、呼び出し元の goroutine で両方のロールを実行する | `sess.Run` | `sess.RunExpr` |
+| 既存のエンドポイントで一方のロールを実行する | `sess.Exec` | `sess.ExecExpr` |
+| ドライバーが操作ごとに実行のタイミングを決める | `kont.Step` → `sess.Advance` | `sess.Step` → `sess.Advance` |
 
-送信が成功すると、エンドポイントは転送中となり、受信側がキューから取り出した時点で所有権が移ります。送信が `iox.ErrWouldBlock` を返した場合、所有権は送信側に残ります。
+両方のロールをまとめて実行する場合、どちらも進めなくなると、少し待ってから再試行します。相手にも実行の機会が回るよう、コールバックは速やかに制御を返してください。一方のロールだけを実行する場合は、相手の操作を待つことがあるため、相手が独立して実行を進められるようにします。
 
-```go
-endpoint, peer := sess.New()
-delegator := sess.SendThen(endpoint, sess.CloseDone(struct{}{}))
-acceptor := sess.RecvBind(sess.CloseDone[*sess.Endpoint])
-_, received := sess.Run(delegator, acceptor)
+### ステップ実行
 
-sess.Exec(received, sess.SendThen("hello", sess.CloseDone(struct{}{})))
-message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
-fmt.Println(message) // hello
-```
-
-### ステッピング
-
-`Step` は保留中の受信操作を返します。キューが空の間、`Advance` は同じサスペンションを返します。相手が送信した後、そのサスペンションで再試行すると値を受け取れます。
+`sess.New` は接続済みのエンドポイントを二つ作成します。この例では `sess.Step` が受信操作の手前で停止します。`Advance` は受信を一度だけ試み、キューが空なのですぐに制御を返します。相手が送信した後、ドライバーは同じサスペンションを使って再試行します。
 
 ```go
 sender, receiver := sess.New()
@@ -124,91 +74,146 @@ value, next, err := sess.Advance(receiver, pending)
 fmt.Println(value, next == nil, err) // 42 true <nil>
 ```
 
-### エラー処理
+**返されたサスペンションが nil になった時点で結果を使います。** `Advance` が成功すると元のサスペンションは消費され、新しいサスペンションが返る場合があります。`iox.ErrWouldBlock` が返った場合は元のサスペンションを保持します。セッションの転送層が `iox.ErrMore` を返すことはありません。
 
-エラー処理付きのペア実行は、対象の型に一致する未捕捉の `Throw` を処理すると終了します。相手側の `Either` を解釈する前に、返された `thrown` を確認してください。
+### バックプレッシャー
+
+通信の方向ごとに独立したキューが二つあり、それぞれ 4 件まで格納できます。一方はデータを、もう一方は分岐の選択を運びます。順序はキューごとに保たれます。どちらが満杯かによって、空きを作るために相手が行う操作が決まります。
+
+| 保留中の操作 | 待機の理由 | 再試行のきっかけとなる相手の操作 |
+|---|---|---|
+| `Send[T]` | データキューが満杯 | `Recv` |
+| `Recv[T]` | データキューが空 | `Send` |
+| `SelectL` または `SelectR` | 選択キューが満杯 | `Offer` |
+| `Offer` | 選択キューが空 | `SelectL` または `SelectR` |
+
+[5 件のデータを送る例](example_test.go#L33)では、毎回左の分岐を選んでから整数を送ります。4 件送ると両方のキューが満杯になります。相手が `Offer` を実行すると 5 件目の分岐を選べますが、整数を送るには相手の `Recv` を待つ必要があります。
+
+ソケットから入力を受け取る場合は、アダプターがデコードした値を相手側のエンドポイントから送信してから、受信を再試行します。ドライバーは [takt](https://code.hybscloud.com/takt) でバックエンドの完了通知を振り分け、[tempo](https://code.hybscloud.com/tempo) でイベント履歴を追跡し、[cove](https://code.hybscloud.com/cove) で[試行のたびに実行許可を確認](agents/advance.md)できます。
+
+## セッション操作
+
+### 分岐
+
+受け取った値を使って手元で判断するには `RecvBind` を使います。どの分岐に進むかを相手に伝えるにはラベルを選択します。この例では左の分岐で整数を送り、右の分岐ではすぐに終了します。
 
 ```go
-client := kont.ExprThrowError[string, string]("boom")
-server := sess.ExprRecvBind(func(v string) kont.Expr[string] {
-	return sess.ExprCloseDone("recv: " + v)
-})
-
-clientResult, serverResult, thrown := sess.RunErrorExpr[string](client, server)
-if thrown != nil {
-	// セッション全体の中断。
-	fmt.Println("session aborted:", *thrown)
-	// 相手側の Either はまだローカルに未解決のことがあります。
-	_ = clientResult
-	_ = serverResult
-	return
-}
-
-// 未捕捉のセッション全体 Throw はなし。両方の Either が最終的なローカル結果です。
-fmt.Println(clientResult, serverResult)
+client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
+server := sess.OfferBranch(
+	func() kont.Eff[string] {
+		return sess.RecvBind(func(n int) kont.Eff[string] {
+			return sess.CloseDone(fmt.Sprintf("left %d", n))
+		})
+	},
+	func() kont.Eff[string] { return sess.CloseDone("right") },
+)
+a, b := sess.Run(client, server)
+fmt.Println(a, b) // left left 1
 ```
 
-要点:
+### 再帰的なプロトコル
 
-- `thrown == nil` のとき、両方の `Either` は最終的なローカル結果です。
-- `thrown != nil` のとき、対になった実行はセッション全体として中断されています。`*thrown` が未捕捉 `Throw` であり、peer 側の `Either` はまだ未解決のことがあります。
+`Loop` は `kont.Left` の状態で反復を続け、`kont.Right` の結果を返して終了します。ここでは双方が整数を三つやり取りすることをあらかじめ決めています。件数が変わる場合は、[各データの前に一方の分岐を選び、終了時にもう一方を選びます](rec_test.go#L15)。
 
-## 実行モデル
+```go
+counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
+	if i >= 3 {
+		return sess.CloseDone(kont.Right[int, string]("done"))
+	}
+	return sess.SendThen(i, kont.Pure(kont.Left[int, string](i+1)))
+})
 
-| 関数 | 説明 |
-|------|-------------|
-| `Run` / `RunExpr` | 両側を1つのゴルーチンで実行 — 内部でエンドポイントペアを生成 |
-| `Exec` / `ExecExpr` | 作成済みエンドポイント上で片側を実行 |
-| `Step` + `Advance` | 外部イベントループ向けに、エフェクトを一つずつ評価 |
+type Batch = kont.Either[[]int, []int]
+collector := sess.Loop([]int(nil), func(values []int) kont.Eff[Batch] {
+	if len(values) == 3 {
+		return sess.CloseDone(kont.Right[[]int, []int](values))
+	}
+	return sess.RecvBind(func(n int) kont.Eff[Batch] {
+		return kont.Pure(kont.Left[[]int, []int](append(values, n)))
+	})
+})
+status, values := sess.Run(counter, collector)
+fmt.Println(status, values) // done [0 1 2]
+```
 
-プロトコル全体を実行した場合と、満杯のキューに対して再試行した場合のメモリ割り当てを計測できます。[ベンチマークガイド](BENCHMARKS.md)
+### エンドポイントの委譲
 
-## 契約
+別のセッションの一端を引き渡すには、その `*sess.Endpoint` を送ります。送信が保留になった場合、所有権は送信側に残ります。ポインターがキューに入ってから受信側が取り出すまでは引き渡しの途中です。取り出した時点で受信側が新しい所有者となり、元の通信相手とやり取りできます。
 
-`sess` は信頼された呼び出し側を前提とするトランスポート API です。各エンドポイントは同時に 1 つの goroutine だけが扱う前提であり、ホットパスには並行利用のガードや `Close` 後の検査を意図的に入れていません。
+```go
+endpoint, peer := sess.New()
+delegator := sess.SendThen(endpoint, sess.CloseDone(struct{}{}))
+acceptor := sess.RecvBind(sess.CloseDone[*sess.Endpoint])
+_, received := sess.Run(delegator, acceptor)
 
-ペイロード型がインタフェースであっても、値は具体的な動的型を持っている必要があります。`any(nil)` や `error(nil)` のような nil インタフェース値は契約外です。nil 自体に意味がある場合は、具体型を持つ nil 値を使うか、明示的なラッパーで包んでください。
+sess.Exec(received, sess.SendThen("hello", sess.CloseDone(struct{}{})))
+message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
+fmt.Println(message) // hello
+```
 
-`ExprSendThen` などの融合コンストラクタが返す式は一度だけ実行できます。実行のたびに、そのロールの式を組み立て直してください。
+### エラー処理
 
-## API
+`RunError` と `RunErrorExpr` は、指定した型に一致する未捕捉の `Throw` を最初に処理した時点で停止します。**まず `thrown` を確認してください。** nil 以外なら `*thrown` が中止の原因で、もう一方の結果はまだ確定していない場合があります。nil なら両方の結果が確定しています。
 
-| カテゴリ | Cont | Expr |
-|---------|------|------|
-| コンストラクタ | `SendThen`, `RecvBind`, `CloseDone`, `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone`, `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
-| 再帰 | `Loop` | `ExprLoop` |
-| 実行 | `Exec`, `Run` | `ExecExpr`, `RunExpr` |
-| エラー実行 | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
-| ステッピング | `kont.Step`, `Advance` | `Step`, `Advance`, `StepError`, `AdvanceError` |
-| ブリッジ | `Reify` (Cont→Expr), `Reflect` (Expr→Cont) | |
-| トランスポート | `New` → `(*Endpoint, *Endpoint)` | |
-
-## 実用レシピ
-
-`RunErrorExpr` がエンドポイントのペアを作成します。リクエストの値を `42` から `-1` に変えると、サーバーがリクエストを拒否し、その理由が `thrown` に返ります。
+サーバーは `42` に応答しますが、`-1` の場合はクライアントが応答を待っている間に要求を拒否します。反復のたびに両方のロールを新しく組み立てます。
 
 ```go
 type RequestError struct{ Reason string }
 
-client := sess.ExprSendThen(42, sess.ExprRecvBind(sess.ExprCloseDone[string]))
-server := sess.ExprRecvBind(func(n int) kont.Expr[string] {
-	if n < 0 {
-		return kont.ExprThrowError[RequestError, string](RequestError{Reason: "negative request"})
-	}
-	return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
-})
+for _, n := range []int{42, -1} {
+	client := sess.ExprSendThen(n, sess.ExprRecvBind(sess.ExprCloseDone[string]))
+	server := sess.ExprRecvBind(func(n int) kont.Expr[string] {
+		if n < 0 {
+			return kont.ExprThrowError[RequestError, string](RequestError{Reason: "negative request"})
+		}
+		return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
+	})
 
-clientResult, serverResult, thrown := sess.RunErrorExpr[RequestError](client, server)
-if thrown != nil {
-	fmt.Println(thrown.Reason)
-	return
+	a, b, thrown := sess.RunErrorExpr[RequestError](client, server)
+	if thrown != nil {
+		fmt.Println(thrown.Reason)
+		continue
+	}
+	reply, _ := a.GetRight()
+	status, _ := b.GetRight()
+	fmt.Println(reply, status)
 }
-reply, _ := clientResult.GetRight()
-status, _ := serverResult.GetRight()
-fmt.Println(reply, status) // got 42 ok
+// Output:
+// got 42 ok
+// negative request
 ```
 
-プロアクターのイベントループでソケットからの入力を扱う場合は、`sess.New()` でペアを作り、`StepError` がサスペンションを返したら `AdvanceError` に渡します。受信時に `iox.ErrWouldBlock` が返ったら、そのサスペンションを保持します。アダプターがデコードした値を相手側のエンドポイントから送信できたら、同じサスペンションで受信を再試行します。
+ドライバーで実行する場合は、`StepError[E]` に Expr のロールを渡します。Cont の場合は先に `sess.Reify(role)` で変換します。型の一致する未捕捉のエラーに対し、`AdvanceError[E]` は最終結果として `Left` を返します。キューの状態で操作が進まない場合は、再試行用に同じサスペンションを返します。
+
+```go
+ep, _ := sess.New()
+_, pending := sess.StepError[string](kont.ExprThrowError[string, int]("boom"))
+result, next, err := sess.AdvanceError[string](ep, pending)
+cause, ok := result.GetLeft()
+fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
+```
+
+## 利用上の契約
+
+エンドポイントへのアクセスは呼び出し側で調整します。転送層は、エンドポイントの同時使用や終了後の使用を検査しません。
+
+- **操作の順序。** Go が型を検査する単位は個々の操作です。各分岐で両者の操作が対応するようにしてください。データと分岐の選択は別々に届くため、操作の順序が一致しなくても双方が終了する場合があります。
+- **データの型。** `Recv[T]` では、キュー内の値 `v` に対する型アサーション `v.(T)` が成功する必要があります。`Send[any]` で送った `[]byte` は、型付きの nil スライスでも `Recv[[]byte]` で受信できます。`any(nil)` のような nil インターフェースには動的な型がありません。
+- **所有権。** 各エンドポイントと保留中の各サスペンションは、それぞれ一度に一つの処理主体が所有します。保留中の操作を中止するには、再試行中でないことを確認して `Discard` を一度だけ呼び出します。完了した転送は取り消されません。[共有メモリと委譲](agents/ownership.md)
+- **終了。** `Close` の後はそのエンドポイントの使用を終えます。終了はローカルな操作なので、相手側の受信待ちは続きます。終了を知らせる必要がある場合は明示的な終了マーカーを送ります。
+- **再利用。** `ExprSendThen` などの融合コンストラクターを使う場合は、共通の後続処理も含めて、実行のたびに[ロールを組み立て直します](step_test.go#L18)。`Reify` が返した保留中の結果をコピーしても、すべてのコピーが一回の呼び出しを共有します。
+
+## API
+
+| 操作 | Cont | Expr |
+|---|---|---|
+| 送受信と終了 | `SendThen`, `RecvBind`, `CloseDone` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone` |
+| 分岐 | `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
+| 反復 | `Loop` | `ExprLoop` |
+| 型付きエラー | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
+| 変換 | `Reify` → Expr | `Reflect` → Cont |
+
+一連のやり取り全体と、満杯のキューでの一回の再試行を比較するには、[ベンチマークガイド](BENCHMARKS.md)を参照してください。
 
 ## 参考文献
 
@@ -219,15 +224,15 @@ fmt.Println(reply, status) // got 42 ok
 - Sam Lindley and J. Garrett Morris. 2022. Lightweight Functional Session Types. In *Behavioural Types: From Theory to Tools*. 265–286. https://doi.org/10.1201/9781003337331-12
 - Simon Fowler, Sam Lindley, J. Garrett Morris, and Sára Decova. 2019. Exceptional Asynchronous Session Types: Session Types without Tiers. *Proc. ACM Program. Lang.* 3, POPL (Jan. 2019), 1–29. https://doi.org/10.1145/3290341
 
-## 依存関係
+## 依存パッケージ
 
-- [code.hybscloud.com/atomix](https://code.hybscloud.com/atomix) — セッション識別子とクローズ回数のアトミックな更新
-- [code.hybscloud.com/kont](https://code.hybscloud.com/kont) — 限定継続と代数的エフェクト
-- [code.hybscloud.com/iox](https://code.hybscloud.com/iox) — ノンブロッキングセマンティクス（`ErrWouldBlock`、`Backoff`）
-- [code.hybscloud.com/lfq](https://code.hybscloud.com/lfq) — ロックフリー FIFO キュー
+- [atomix](https://code.hybscloud.com/atomix) はセッション識別子と終了回数のカウンターにアトミック操作を提供します。
+- [kont](https://code.hybscloud.com/kont) は操作とその継続を表現します。
+- [iox](https://code.hybscloud.com/iox) は `ErrWouldBlock` と適応型バックオフを提供します。
+- [lfq](https://code.hybscloud.com/lfq) は単一生産者・単一消費者向けのロックフリーキューを提供します。
 
 ## ライセンス
 
-MIT — 詳細は [LICENSE](LICENSE) を参照。
+[MIT](LICENSE)
 
 ©2026 [Hayabusa Cloud Co., Ltd.](https://code.hybscloud.com)

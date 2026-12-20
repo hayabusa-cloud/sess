@@ -2,51 +2,56 @@
 // Use of this source code is governed by a MIT-style
 // license that can be found in the LICENSE file.
 
-// Package sess provides session-typed communication protocols via algebraic effects
-// on [code.hybscloud.com/kont].
+// Package sess runs two-party protocols over bounded in-memory queues.
+// Each role describes one peer's actions on an [Endpoint] as typed effects
+// in [code.hybscloud.com/kont].
 //
-// Protocols are composed of typed operations dispatched on a session endpoint.
+// # Roles
 //
-// # Architecture
+// Pair each [Send] with a [Recv] and each [SelectL] or [SelectR] with an
+// [Offer]. The caller matches the order of operations on every branch.
+// For each received value v, the type assertion v.(T) must succeed.
+// An interface payload must carry a concrete dynamic type.
 //
-//   - Transport: Lock-free bounded SPSC queues via [code.hybscloud.com/lfq]. [New] creates an [Endpoint] pair.
-//   - Non-blocking: Operations return [code.hybscloud.com/iox.ErrWouldBlock] on backpressure.
-//     [code.hybscloud.com/iox.ErrMore] is outside the session transport domain
-//     and is treated as an unexpected dispatcher failure.
-//   - Execution: Dual-world API supporting closure-based (Cont-world) and defunctionalized (Expr-world) evaluation.
-//   - Error Handling: Session operations are non-blocking, while error operations short-circuit into [code.hybscloud.com/kont.Either]. Paired error runners also return the first uncaught session-wide thrown cause as `*E`. When that `*E` is non-nil, treat it as the authoritative global outcome and check it before interpreting a peer [code.hybscloud.com/kont.Either], because the non-throwing side may still be locally unresolved.
-//   - Contract: Give each [Endpoint] one owner at a time. Supply dual protocols and
-//     retire the endpoint after [Close]. Each payload must satisfy the peer's [Recv]
-//     type assertion. An interface payload must carry a concrete dynamic type.
+// Use [SendThen], [RecvBind] and [CloseDone] to compose a Cont role with
+// Go functions. Expr constructors such as [ExprRecvBind] represent the
+// remaining work as explicit frames. Build fused expressions afresh for
+// each run, including any shared suffix. [Reify] and [Reflect] convert
+// between representations. [Loop] and [ExprLoop] express repetition.
 //
-// # API Topologies
+// # Execution
 //
-//   - Operations: [Send], [Recv], [Close], [SelectL], [SelectR], [Offer].
-//     To delegate an [Endpoint], send its pointer.
-//   - Cont-world: [SendThen], [RecvBind], [CloseDone], [SelectLThen], [SelectRThen], [OfferBranch].
-//   - Expr-world: Frame-based constructors such as [ExprSendThen] and [ExprRecvBind]. Bridge via [Reify] and [Reflect].
-//   - Recursive: [Loop] and [ExprLoop] for trampoline-based iterative protocols.
+// [Run] and [RunExpr] create a pair and drive both roles on the calling
+// goroutine. They back off when neither advances. [Exec] and [ExecExpr]
+// drive one endpoint of an existing pair and can wait for its peer.
 //
-// [ExprSendThen], [ExprRecvBind], [ExprCloseDone], [ExprSelectLThen],
-// [ExprSelectRThen], and [ExprOfferBranch] build single-use expressions.
-// Construct the entire role, including any fused suffix, afresh for each run.
+// To schedule a role yourself, call [code.hybscloud.com/kont.Step] for
+// Cont or [Step] for Expr. A nil suspension means the result is final.
+// Otherwise, [Advance] tries one session operation. On success it consumes
+// the suspension and returns the next suspension or the final result.
 //
-// # Integration
+// Each direction has separate four-slot FIFO queues for payloads and
+// choices. On [code.hybscloud.com/iox.ErrWouldBlock], keep the same
+// suspension. Retry after the peer makes progress on the corresponding
+// queue. For example, [Offer] can free space for a selection, while
+// [Recv] can free space for a send. The transport never returns
+// [code.hybscloud.com/iox.ErrMore].
 //
-//   - Stepping: Start an Expr role with [Step] or a Cont role with [code.hybscloud.com/kont.Step].
-//     Pass the resulting suspension to [Advance] to try its session operation.
-//     For typed errors, start with [StepError]. Pass it an Expr directly or [Reify] a Cont first.
-//   - Blocking: [Exec] and [ExecExpr] back off on a refused operation. [Run] and
-//     [RunExpr] drive both roles and back off only when neither advances.
+// # Ownership
 //
-// A driver can use takt for backend completions and tempo for event history.
-// To guard a pending operation, call [code.hybscloud.com/cove.CheckSuspension]
-// with the current context before each attempt. A failed check leaves the
-// original suspension live for retry or discard. While the requirement holds,
-// pass the view's Suspension to [Advance]. If it came from [StepError], use
-// [AdvanceError] to handle a matching [code.hybscloud.com/kont.Throw] as Left.
+// Give each endpoint and each pending suspension one owner at a time.
+// Serialize attempts with discard. [Close] is local. Retire that endpoint
+// after closing it. Send an explicit end marker if the peer needs one.
 //
-// On [code.hybscloud.com/iox.ErrWouldBlock], retain the returned suspension and
-// retry after the peer makes progress. A successful send places the payload in
-// the queue. A protocol can acknowledge processing with a reply from the peer.
+// A successful send enqueues the value. Before reusing shared storage,
+// wait for the peer to acknowledge its last use. To delegate an endpoint,
+// send its pointer. The receiver takes ownership on dequeue.
+//
+// # Errors
+//
+// For typed errors, use [StepError] with an Expr role or [Reify] a Cont
+// role first. [AdvanceError] returns a final Left on a matching uncaught
+// throw. With [RunError] or [RunErrorExpr], check the third result first.
+// A non-nil pointer identifies the first uncaught throw and ends the pair.
+// The other role's result may still be unresolved.
 package sess

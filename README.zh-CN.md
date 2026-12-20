@@ -1,3 +1,5 @@
+# sess
+
 [![Go Reference](https://pkg.go.dev/badge/code.hybscloud.com/sess.svg)](https://pkg.go.dev/code.hybscloud.com/sess)
 [![Benchmarks](https://github.com/hayabusa-cloud/sess/actions/workflows/benchmarks.yml/badge.svg)](https://github.com/hayabusa-cloud/sess/actions/workflows/benchmarks.yml)
 [![Coverage Status](https://codecov.io/gh/hayabusa-cloud/sess/graph/badge.svg)](https://codecov.io/gh/hayabusa-cloud/sess)
@@ -5,113 +7,61 @@
 
 [English](README.md) | **简体中文** | [Español](README.es.md) | [日本語](README.ja.md) | [Français](README.fr.md)
 
-# sess
-
-通信双方需要约定消息的类型和收发顺序。`sess` 的 **Cont** 和 **Expr** 两个世界提供了两种等价的方式，都可以用 Go 描述每个角色的协议。
+用 Go 编写带类型的双端通信协议。
 
 ## 概述
 
-`sess` 通过 [kont](https://code.hybscloud.com/kont) 的代数效果表示协议的每一步。每个角色都可以发送或接收值，选择分支或遵循对端的选择，也可以关闭自己的端点。
+`sess` 是一个 Go 包，用于编写和运行双端通信协议，双方通过有界内存队列交换消息。每一方的程序称为一个*角色*，它规定了这一方接下来要发送或接收什么，或者要选择哪个分支。
 
-用 Go 函数组合一个角色的协议时，可以使用 **Cont**（`kont.Eff[A]`）。`RecvBind` 把收到的值传给一个函数，由它返回该角色后续的协议。`Run` 驱动两个角色。如果对端单独运行，可以用 `Exec` 驱动本端。
-
-需要用显式续延帧表示后续计算时，可以使用 **Expr**（`kont.Expr[A]`）。基于 `io_uring` 的事件循环等驱动程序可以调用 `kont.Step(cont)` 或 `sess.Step(expr)`。两者都返回结果或挂起句柄。若有待执行的会话操作，就将其挂起句柄传给 `sess.Advance`。如果接收时返回 `iox.ErrWouldBlock`，就保留同一个句柄，等对端发送数据后再重试。
-
-下面是同一个接收角色的两种写法。两者都接收一个 `int`，在本端执行 `Close`，然后返回收到的值。将接收角色与发送角色配对后，Cont 用 `Run` 执行，Expr 用 `RunExpr` 执行。
-
-```go
-contReceiver := sess.RecvBind(sess.CloseDone[int])
-exprReceiver := sess.ExprRecvBind(sess.ExprCloseDone[int])
-```
-
-## 组合边界
-
-端点通过有界队列交换数据和分支选择。向已满的队列写入或从空队列读取时，操作会返回 `iox.ErrWouldBlock`。驱动程序可用 `takt` 将后端完成事件与请求对应，用 `tempo` 跟踪事件历史，并在每次尝试前用 `cove` 检查当前上下文。端点传输层将 `iox.ErrMore` 视为分派器错误。
-
-## 安装
-
-```bash
-go get code.hybscloud.com/sess
-```
-
-需要 Go 1.27+。
-
-## 会话操作
-
-Go 检查每个操作的负载类型和应答类型。每次发送都应对应一个 `Recv[T]`，使该步可能发送的每个值 `v` 都能通过类型断言 `v.(T)`。例如，`Recv[[]byte]` 可以接收通过 `Send[any]` 发送的 `[]byte`。每次分支选择都应在对端对应一次 `Offer`。数据和分支选择使用独立的队列，因此即使两个角色的操作顺序不匹配，协议也可能执行完毕。
-
-| 操作 | 对偶 | 传输背压 |
-|------|------|--------|
-| `Send[T]` — 发送一个值 | `Recv[T]` — 接收一个值 | `iox.ErrWouldBlock` |
-| `SelectL` / `SelectR` — 选择分支 | `Offer` — 跟随对端选择 | `iox.ErrWouldBlock` |
-| `Close` — 标记本端结束 | `Close` | 从不 |
-
-## 用法
-
-用 `Run` 在一个 goroutine 上运行双方，用 `Exec` 驱动一个由外部管理的端点。若由驱动程序决定何时重试，可使用 `Step` 和 `Advance`。
-
-### 收发
-
-发送成功表示负载已入队。如果发送方需要知道对端已经处理了负载，应让对端在处理后发回确认。
+假设客户端发送一个整数，服务端接收它。`SendThen` 指定发送之后的操作。`RecvBind` 把收到的值传给一个函数，由它构建服务端后续的操作。`Run` 连接两个角色并返回双方各自的结果。
 
 ```go
 client := sess.SendThen(42, sess.CloseDone("ok"))
 server := sess.RecvBind(func(n int) kont.Eff[string] {
 	return sess.CloseDone(fmt.Sprintf("got %d", n))
 })
-a, b := sess.Run(client, server) // "ok", "got 42"
-```
-
-Expr 版本：`ExprSendThen`、`ExprRecvBind`、`ExprCloseDone`、`RunExpr`。
-
-### 分支
-
-一方选择分支；对偶方提供两个分支并跟随选择。
-
-```go
-client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
-server := sess.OfferBranch(
-	func() kont.Eff[string] {
-		return sess.RecvBind(func(n int) kont.Eff[string] {
-			return sess.CloseDone(fmt.Sprintf("left %d", n))
-		})
-	},
-	func() kont.Eff[string] { return sess.CloseDone("right") },
-)
 a, b := sess.Run(client, server)
+fmt.Println(a, b) // ok got 42
 ```
 
-### 递归协议
+客户端返回的 `"ok"` 是它自己的结果。发送成功意味着 `42` 已入队。如果客户端需要确认服务端已处理完数据，可以[让服务端在用完数据后回复](example_test.go#L16)。
 
-重复的协议使用 `Loop` 和 `Either`：`Left` 继续循环，`Right` 终止。
+应用的事件循环也可以运行同一个角色。队列为空或已满时，当前操作和角色后续要做的工作会一起保存在一个*挂起对象*中。驱动程序可以先让对端运行，再重试当前操作，之前的发送无需重复。
+
+## 安装
+
+```sh
+go get code.hybscloud.com/sess
+```
+
+需要 Go 1.27 或更高版本。生产构建和基准测试请使用 [Atomix Go](https://github.com/hayabusa-cloud/go/releases)。
+
+示例使用 `fmt`、`code.hybscloud.com/sess`、[kont](https://code.hybscloud.com/kont) 和 [iox](https://code.hybscloud.com/iox)。
+
+## 执行模型
+
+每个会话操作都是 `kont` 中的代数效应。角色请求执行操作，执行器提供操作的返回值。**Cont**（`kont.Eff[A]`）用 Go 函数描述后续工作，**Expr**（`kont.Expr[A]`）则将其保存在显式的帧中。下面两种写法都会关闭本地端点并返回收到的整数。
 
 ```go
-counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
-	if i >= 3 {
-		return sess.CloseDone(kont.Right[int, string]("done"))
-	}
-	return sess.SendThen(i, kont.Pure(kont.Left[int, string](i+1)))
-})
+contReceiver := sess.RecvBind(sess.CloseDone[int])
+exprReceiver := sess.ExprRecvBind(sess.ExprCloseDone[int])
+
+_, a := sess.Run(sess.SendThen(42, sess.CloseDone("ok")), contReceiver)
+_, b := sess.RunExpr(sess.ExprSendThen(42, sess.ExprCloseDone("ok")), exprReceiver)
+fmt.Println(a, b) // 42 42
 ```
 
-### 委托
+| 调度方式 | Cont | Expr |
+|---|---|---|
+| 新建一对端点，在调用方的 goroutine 上运行双方 | `sess.Run` | `sess.RunExpr` |
+| 在已有端点上运行一个角色 | `sess.Exec` | `sess.ExecExpr` |
+| 由驱动程序逐个调度操作 | `kont.Step` → `sess.Advance` | `sess.Step` → `sess.Advance` |
 
-发送成功后，端点的所有权随消息传递，接收方从队列中取出端点时取得所有权。如果发送返回 `iox.ErrWouldBlock`，端点仍由发送方持有。
+当双方都无法推进时，双端执行器会退避等待。回调要及时返回，让另一方有机会运行。单端执行器可能需要等待对端，因此应确保对端可以独立推进。
 
-```go
-endpoint, peer := sess.New()
-delegator := sess.SendThen(endpoint, sess.CloseDone(struct{}{}))
-acceptor := sess.RecvBind(sess.CloseDone[*sess.Endpoint])
-_, received := sess.Run(delegator, acceptor)
+### 单步执行
 
-sess.Exec(received, sess.SendThen("hello", sess.CloseDone(struct{}{})))
-message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
-fmt.Println(message) // hello
-```
-
-### 步进
-
-`Step` 返回待执行的接收操作。队列为空时，`Advance` 返回同一个挂起对象。对端发送后，用该对象重试即可收到负载。
+`sess.New` 创建一对相连的端点。这里 `sess.Step` 在接收操作处暂停。`Advance` 尝试接收一次，发现队列为空就立即返回。对端发送后，驱动程序用原来的挂起对象重试。
 
 ```go
 sender, receiver := sess.New()
@@ -124,91 +74,146 @@ value, next, err := sess.Advance(receiver, pending)
 fmt.Println(value, next == nil, err) // 42 true <nil>
 ```
 
-### 错误处理
+**返回的挂起对象为 nil 时，结果才是最终值。** `Advance` 成功时会消耗原来的挂起对象，并可能返回新的挂起对象。遇到 `iox.ErrWouldBlock` 时，保留原对象。会话传输层不会返回 `iox.ErrMore`。
 
-带错误处理的成对运行在分派类型匹配且未被捕获的 `Throw` 时结束。解读对端的 `Either` 之前，先检查返回的 `thrown`。
+### 背压
+
+每个方向都有两个独立的队列，各有四个槽位。一个传递数据，另一个传递分支选择。它们分别保持入队顺序。哪个队列已满，决定了对端需要执行什么操作来腾出空间。
+
+| 挂起的操作 | 等待原因 | 允许重试的对端操作 |
+|---|---|---|
+| `Send[T]` | 数据队列已满 | `Recv` |
+| `Recv[T]` | 数据队列为空 | `Send` |
+| `SelectL` 或 `SelectR` | 分支队列已满 | `Offer` |
+| `Offer` | 分支队列为空 | `SelectL` 或 `SelectR` |
+
+在[发送五个整数的示例](example_test.go#L33)中，发送方每次先选择左分支，再发送一个整数。发送四次后，两个队列都已满。对端执行 `Offer` 后，第五次分支选择可以成功，整数仍需等到对端执行 `Recv` 才能入队。
+
+处理套接字输入时，先让适配器通过对端发送解码后的值，再重试接收。驱动程序可以用 [takt](https://code.hybscloud.com/takt) 路由后端完成事件，用 [tempo](https://code.hybscloud.com/tempo) 跟踪事件历史，用 [cove](https://code.hybscloud.com/cove) 在[每次尝试前检查权限](agents/advance.md)。
+
+## 会话操作
+
+### 分支
+
+要根据收到的值在本地做决定，可以使用 `RecvBind`。要告诉对端走哪个分支，可以选择一个标签。这里左分支传送一个整数，右分支直接结束。
 
 ```go
-client := kont.ExprThrowError[string, string]("boom")
-server := sess.ExprRecvBind(func(v string) kont.Expr[string] {
-	return sess.ExprCloseDone("recv: " + v)
-})
-
-clientResult, serverResult, thrown := sess.RunErrorExpr[string](client, server)
-if thrown != nil {
-	// 会话整体已中止。
-	fmt.Println("session aborted:", *thrown)
-	// 对端 Either 仍可能在本地尚未解析完成。
-	_ = clientResult
-	_ = serverResult
-	return
-}
-
-// 没有未捕获的全局 Throw：两个 Either 都是最终的本地结果。
-fmt.Println(clientResult, serverResult)
+client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
+server := sess.OfferBranch(
+	func() kont.Eff[string] {
+		return sess.RecvBind(func(n int) kont.Eff[string] {
+			return sess.CloseDone(fmt.Sprintf("left %d", n))
+		})
+	},
+	func() kont.Eff[string] { return sess.CloseDone("right") },
+)
+a, b := sess.Run(client, server)
+fmt.Println(a, b) // left left 1
 ```
 
-简述：
+### 递归协议
 
-- `thrown == nil`：两个 `Either` 都是最终的本地结果。
-- `thrown != nil`：成对执行已经全局中止；`*thrown` 就是未捕获的 `Throw`，而对端 `Either` 仍可能尚未解析。
+`Loop` 用 `kont.Left` 中的状态继续循环，用 `kont.Right` 中的结果结束循环。这里双方约定传递三个整数。如果数量不固定，可以[在每个整数之前选择一个分支，结束时选择另一个分支](rec_test.go#L15)。
 
-## 执行模型
+```go
+counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
+	if i >= 3 {
+		return sess.CloseDone(kont.Right[int, string]("done"))
+	}
+	return sess.SendThen(i, kont.Pure(kont.Left[int, string](i+1)))
+})
 
-| 函数 | 使用场景 |
-|------|----------|
-| `Run` / `RunExpr` | 在一个 goroutine 上运行双方 — 内部创建端点对 |
-| `Exec` / `ExecExpr` | 在预创建的端点上运行一方 |
-| `Step` + `Advance` | 面向外部事件循环的逐效果控制 |
+type Batch = kont.Either[[]int, []int]
+collector := sess.Loop([]int(nil), func(values []int) kont.Eff[Batch] {
+	if len(values) == 3 {
+		return sess.CloseDone(kont.Right[[]int, []int](values))
+	}
+	return sess.RecvBind(func(n int) kont.Eff[Batch] {
+		return kont.Pure(kont.Left[[]int, []int](append(values, n)))
+	})
+})
+status, values := sess.Run(counter, collector)
+fmt.Println(status, values) // done [0 1 2]
+```
 
-可分别测量执行完整协议和在满队列上重试时的内存分配。[基准测试指南](BENCHMARKS.md)
+### 端点委托
 
-## 契约
+要移交另一个会话的一端，发送它的 `*sess.Endpoint`。如果发送受阻，所有权仍归发送方。指针成功入队后，端点处于传递途中。接收方将指针出队时取得所有权，随后就可以与原来的对端通信。
 
-`sess` 提供的是面向受信调用方的传输 API。每个端点都假定在同一时刻只由一个 goroutine 使用，热路径有意不加入并发使用保护或 `Close` 之后的检查。
+```go
+endpoint, peer := sess.New()
+delegator := sess.SendThen(endpoint, sess.CloseDone(struct{}{}))
+acceptor := sess.RecvBind(sess.CloseDone[*sess.Endpoint])
+_, received := sess.Run(delegator, acceptor)
 
-即使负载类型是接口，实际传递的值也必须带有具体的动态类型。像 `any(nil)` 或 `error(nil)` 这样的 nil 接口值不在契约内；如果 nil 本身具有语义，请使用带具体类型的 nil 值，或显式包一层。
+sess.Exec(received, sess.SendThen("hello", sess.CloseDone(struct{}{})))
+message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
+fmt.Println(message) // hello
+```
 
-`ExprSendThen` 等融合构造函数生成的表达式只能执行一次。每次运行前都要重新构造角色的表达式。
+### 错误处理
 
-## API
+`RunError` 和 `RunErrorExpr` 遇到第一个类型匹配且未被捕获的 `Throw` 时就会停止。**先检查 `thrown`。** 如果它非 nil，`*thrown` 就是中止原因，另一方的结果可能尚未确定。如果它为 nil，双方的本地结果都已确定。
 
-| 类别 | Cont | Expr |
-|------|------|------|
-| 构造器 | `SendThen`, `RecvBind`, `CloseDone`, `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone`, `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
-| 递归 | `Loop` | `ExprLoop` |
-| 执行 | `Exec`, `Run` | `ExecExpr`, `RunExpr` |
-| 错误执行 | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
-| 步进 | `kont.Step`, `Advance` | `Step`, `Advance`, `StepError`, `AdvanceError` |
-| 桥接 | `Reify` (Cont→Expr), `Reflect` (Expr→Cont) | |
-| 传输 | `New` → `(*Endpoint, *Endpoint)` | |
-
-## 实用范式
-
-`RunErrorExpr` 创建一对端点。把请求值从 `42` 改为 `-1`，就能从 `thrown` 中读到服务端拒绝请求的原因。
+服务端对 `42` 正常回复，对 `-1` 则在客户端等待回复时拒绝请求。每次循环都会重新构建两个角色。
 
 ```go
 type RequestError struct{ Reason string }
 
-client := sess.ExprSendThen(42, sess.ExprRecvBind(sess.ExprCloseDone[string]))
-server := sess.ExprRecvBind(func(n int) kont.Expr[string] {
-	if n < 0 {
-		return kont.ExprThrowError[RequestError, string](RequestError{Reason: "negative request"})
-	}
-	return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
-})
+for _, n := range []int{42, -1} {
+	client := sess.ExprSendThen(n, sess.ExprRecvBind(sess.ExprCloseDone[string]))
+	server := sess.ExprRecvBind(func(n int) kont.Expr[string] {
+		if n < 0 {
+			return kont.ExprThrowError[RequestError, string](RequestError{Reason: "negative request"})
+		}
+		return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
+	})
 
-clientResult, serverResult, thrown := sess.RunErrorExpr[RequestError](client, server)
-if thrown != nil {
-	fmt.Println(thrown.Reason)
-	return
+	a, b, thrown := sess.RunErrorExpr[RequestError](client, server)
+	if thrown != nil {
+		fmt.Println(thrown.Reason)
+		continue
+	}
+	reply, _ := a.GetRight()
+	status, _ := b.GetRight()
+	fmt.Println(reply, status)
 }
-reply, _ := clientResult.GetRight()
-status, _ := serverResult.GetRight()
-fmt.Println(reply, status) // got 42 ok
+// Output:
+// got 42 ok
+// negative request
 ```
 
-在 proactor 事件循环中处理套接字输入时，用 `sess.New()` 创建一对端点。如果 `StepError` 返回挂起句柄，就将它传给 `AdvanceError`。若接收操作返回 `iox.ErrWouldBlock`，保留这个句柄。等适配器从对端成功发送解码后的值，再用同一个句柄重试接收。
+自行调度时，Expr 角色可直接传给 `StepError[E]`，Cont 角色先用 `sess.Reify(role)` 转换。遇到类型匹配且未捕获的错误时，`AdvanceError[E]` 返回最终结果 `Left`。如果是队列受阻，它仍会返回原来的挂起对象供重试。
+
+```go
+ep, _ := sess.New()
+_, pending := sess.StepError[string](kont.ExprThrowError[string, int]("boom"))
+result, next, err := sess.AdvanceError[string](ep, pending)
+cause, ok := result.GetLeft()
+fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
+```
+
+## 使用约定
+
+调用方负责协调端点的访问。传输层不检查并发使用或关闭后继续使用端点的情况。
+
+- **协议顺序。** Go 在本地检查每个操作。调用方要确保每条分支上双方的操作一一对应。数据与分支选择分别传输，即使双方的操作顺序不一致，也可能都运行到结束。
+- **数据类型。** 对于 `Recv[T]`，队列中的值 `v` 必须能通过类型断言 `v.(T)`。`Send[any]` 发送的 `[]byte` 可由 `Recv[[]byte]` 接收，即使它是有类型的 nil 切片。`any(nil)` 这样的 nil 接口没有动态类型。
+- **所有权。** 每个端点和仍可恢复的挂起对象在同一时刻只能有一个所有者。若要放弃挂起的操作，请在没有重试进行时调用一次 `Discard`。之前完成的传递仍然有效。参见[共享存储和端点委托](agents/ownership.md)。
+- **关闭。** 执行 `Close` 后停止使用该端点。关闭只在本地生效，对端尚未完成的接收会继续等待。若对端需要知道何时结束，请显式发送结束标记。
+- **复用。** 使用 `ExprSendThen` 等融合构造函数时，每次运行都要[重新构建角色](step_test.go#L18)，包括共用的后续部分。复制尚未完成的 `Reify` 结果时，所有副本共享同一次调用。
+
+## API
+
+| 操作 | Cont | Expr |
+|---|---|---|
+| 消息收发与关闭 | `SendThen`, `RecvBind`, `CloseDone` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone` |
+| 分支选择 | `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
+| 循环 | `Loop` | `ExprLoop` |
+| 带类型的错误 | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
+| 转换 | `Reify` → Expr | `Reflect` → Cont |
+
+参见[基准测试指南](BENCHMARKS.md)，比较完整会话的开销和队列已满时重试一次的开销。
 
 ## 参考文献
 
@@ -219,15 +224,15 @@ fmt.Println(reply, status) // got 42 ok
 - Sam Lindley and J. Garrett Morris. 2022. Lightweight Functional Session Types. In *Behavioural Types: From Theory to Tools*. 265–286. https://doi.org/10.1201/9781003337331-12
 - Simon Fowler, Sam Lindley, J. Garrett Morris, and Sára Decova. 2019. Exceptional Asynchronous Session Types: Session Types without Tiers. *Proc. ACM Program. Lang.* 3, POPL (Jan. 2019), 1–29. https://doi.org/10.1145/3290341
 
-## 依赖
+## 依赖项
 
-- [code.hybscloud.com/atomix](https://code.hybscloud.com/atomix) — 原子更新会话标识符和关闭计数
-- [code.hybscloud.com/kont](https://code.hybscloud.com/kont) — 限界续体和代数效果
-- [code.hybscloud.com/iox](https://code.hybscloud.com/iox) — 非阻塞语义（`ErrWouldBlock`、`Backoff`）
-- [code.hybscloud.com/lfq](https://code.hybscloud.com/lfq) — 无锁 FIFO 队列
+- [atomix](https://code.hybscloud.com/atomix) 为会话编号和关闭计数提供原子操作。
+- [kont](https://code.hybscloud.com/kont) 表示操作及其延续。
+- [iox](https://code.hybscloud.com/iox) 提供 `ErrWouldBlock` 和自适应退避。
+- [lfq](https://code.hybscloud.com/lfq) 提供无锁的单生产者单消费者队列。
 
 ## 许可证
 
-MIT — 详见 [LICENSE](LICENSE)。
+[MIT](LICENSE)
 
 ©2026 [Hayabusa Cloud Co., Ltd.](https://code.hybscloud.com)
