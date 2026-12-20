@@ -84,7 +84,7 @@ type Endpoint struct {
 	serial Serial
 }
 
-// Serial returns the serial number assigned to this endpoint's session.
+// Serial returns the session's sequence number, which can repeat after wraparound.
 func (ep *Endpoint) Serial() Serial {
 	return ep.serial
 }

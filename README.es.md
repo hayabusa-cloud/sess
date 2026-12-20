@@ -11,9 +11,9 @@ Protocolos tipados entre dos participantes en Go.
 
 ## Descripción general
 
-El paquete `sess` permite definir y ejecutar en Go los dos lados de una conversación a través de colas en memoria de capacidad limitada. Cada participante desempeña un *rol*, un programa que indica qué envía, qué recibe o qué rama elige en cada paso.
+El paquete `sess` permite definir y ejecutar en Go protocolos entre dos participantes que se comunican mediante colas en memoria de capacidad limitada. Cada participante tiene un *rol* que indica qué debe enviar, recibir o elegir a continuación. Puedes ejecutar ambos roles juntos o dejar que un bucle de eventos los haga avanzar paso a paso.
 
-Supongamos que un cliente envía un entero y un servidor lo recibe. `SendThen` describe qué hacer después del envío. `RecvBind` pasa el valor recibido a una función que construye el resto del rol del servidor. `Run` conecta ambos roles y devuelve sus respectivos resultados.
+En este ejemplo, el cliente usa `SendThen` para enviar `42` y cerrar después su extremo de la sesión. En el servidor, `RecvBind` pasa el entero recibido a una función que construye el resto del rol. `Run` conecta los dos roles y devuelve el resultado de cada uno.
 
 ```go
 client := sess.SendThen(42, sess.CloseDone("ok"))
@@ -24,9 +24,9 @@ a, b := sess.Run(client, server)
 fmt.Println(a, b) // ok got 42
 ```
 
-El valor `"ok"` es el resultado local del cliente. Que el envío haya tenido éxito significa que `42` entró en la cola. Si el cliente necesita confirmar que el servidor terminó de procesar los datos, [el servidor puede responder](example_test.go#L16) cuando deje de usarlos.
+El envío se completa en cuanto `42` entra en la cola. Cuando ambos roles terminan, `Run` devuelve los dos resultados locales, `"ok"` y `"got 42"`. Si el cliente necesita una confirmación, [haz que el servidor responda cuando termine de usar los datos](example_test.go#L16).
 
-El bucle de eventos de la aplicación también puede ejecutar ese mismo rol. Si una cola está vacía o llena, una *suspensión* conserva la operación pendiente y el resto del rol. El controlador puede dar paso al otro participante y reintentar la operación sin repetir los envíos anteriores.
+Al [ejecutar un rol paso a paso](#ejecución-paso-a-paso), puedes encontrar la cola vacía al recibir o llena al enviar. Una *suspensión* conserva la operación pendiente y el resto del rol. Da paso al otro participante y vuelve a intentar la operación sin repetir los envíos anteriores.
 
 ## Instalación
 
@@ -34,13 +34,13 @@ El bucle de eventos de la aplicación también puede ejecutar ese mismo rol. Si 
 go get code.hybscloud.com/sess
 ```
 
-Se requiere Go 1.27 o posterior. Para las compilaciones de producción y medir el rendimiento, usa [Atomix Go](https://github.com/hayabusa-cloud/go/releases).
+Se requiere Go 1.27 o posterior. Usa [Atomix Go](https://github.com/hayabusa-cloud/go/releases) para las compilaciones de producción y las pruebas de rendimiento.
 
 Los ejemplos usan `fmt`, `code.hybscloud.com/sess`, [kont](https://code.hybscloud.com/kont) e [iox](https://code.hybscloud.com/iox).
 
 ## Modelo de ejecución
 
-Cada operación de sesión es un efecto algebraico de `kont`. El rol solicita una acción y el ejecutor le entrega la respuesta. **Cont** (`kont.Eff[A]`) describe lo que sigue mediante funciones de Go. **Expr** (`kont.Expr[A]`) guarda ese trabajo en marcos explícitos. Los dos receptores siguientes cierran su extremo local y devuelven el entero recibido.
+El rol solicita una operación. El ejecutor la realiza y le devuelve el resultado. En `kont`, cada solicitud es un *efecto algebraico*. Para describir lo que sigue, **Cont** (`kont.Eff[A]`) usa funciones de Go y **Expr** (`kont.Expr[A]`) usa marcos explícitos de continuación. Los dos receptores siguientes cierran su extremo de la sesión y devuelven el entero recibido.
 
 ```go
 contReceiver := sess.RecvBind(sess.CloseDone[int])
@@ -57,11 +57,11 @@ fmt.Println(a, b) // 42 42
 | Ejecutar un rol en un extremo existente | `sess.Exec` | `sess.ExecExpr` |
 | Dejar que el controlador programe cada operación | `kont.Step` → `sess.Advance` | `sess.Step` → `sess.Advance` |
 
-Cuando ninguno de los dos roles puede avanzar, el ejecutor que los coordina espera antes de reintentar. Procura que los callbacks devuelvan el control pronto para que el otro rol pueda ejecutarse. Si ejecutas un solo extremo, este puede quedar a la espera del otro. Asegúrate de que su interlocutor pueda avanzar de forma independiente.
+Cuando los roles se ejecutan juntos, el ejecutor alterna entre ambos y espera antes de reintentar si ninguno puede avanzar. Procura que los callbacks cedan pronto el control para que el otro rol pueda ejecutarse. Al ejecutar un solo extremo, es posible que debas esperar al otro. Asegúrate de que este pueda avanzar de forma independiente.
 
 ### Ejecución paso a paso
 
-`sess.New` crea dos extremos conectados. Aquí `sess.Step` se detiene en una recepción. `Advance` intenta recibir una vez y devuelve el control de inmediato porque la cola está vacía. Cuando el otro extremo envía el dato, el controlador reintenta la operación con la misma suspensión.
+`sess.New` crea dos extremos conectados. Aquí `sess.Step` se detiene justo antes de recibir. La primera llamada a `Advance` encuentra la cola vacía y devuelve el control de inmediato. Una vez que el emisor pone `42` en la cola, el receptor vuelve a intentarlo con la misma suspensión.
 
 ```go
 sender, receiver := sess.New()
@@ -74,11 +74,11 @@ value, next, err := sess.Advance(receiver, pending)
 fmt.Println(value, next == nil, err) // 42 true <nil>
 ```
 
-**Usa el resultado cuando la suspensión devuelta sea nil.** Si `Advance` tiene éxito, consume la suspensión anterior y puede devolver una nueva. Si devuelve `iox.ErrWouldBlock`, conserva la original. El transporte de sesión nunca devuelve `iox.ErrMore`.
+La primera llamada devuelve `iox.ErrWouldBlock`, por lo que `pending` sigue siendo `h`. Cuando `Advance` tiene éxito, consume la suspensión anterior. Si devuelve una nueva, úsala en el siguiente paso. **Si la suspensión devuelta es nil, el resultado es definitivo.** El transporte de sesión nunca devuelve `iox.ErrMore`.
 
 ### Contrapresión
 
-En cada sentido hay dos colas independientes de cuatro posiciones. Una lleva datos y la otra, elecciones de rama. Cada cola conserva su propio orden. La operación que libera espacio depende de qué cola se haya llenado.
+En cada sentido hay dos colas independientes de cuatro posiciones. Una almacena los datos y la otra, las elecciones de rama. Cada cola conserva su propio orden. Extraer un elemento de una cola solo libera espacio en esa cola.
 
 | Operación pendiente | Motivo de la espera | Acción del otro extremo que permite reintentar |
 |---|---|---|
@@ -87,7 +87,7 @@ En cada sentido hay dos colas independientes de cuatro posiciones. Una lleva dat
 | `SelectL` o `SelectR` | Cola de elecciones llena | `Offer` |
 | `Offer` | Cola de elecciones vacía | `SelectL` o `SelectR` |
 
-En el [ejemplo de cinco elementos](example_test.go#L33), cada elemento comienza con la elección de la rama izquierda, seguida de un entero. Tras cuatro elementos, ambas colas están llenas. Cuando el receptor ejecuta `Offer`, ya cabe la quinta elección. El entero sigue esperando a que el receptor ejecute `Recv`.
+En el [ejemplo de cinco elementos](example_test.go#L33), el emisor elige la rama izquierda antes de enviar cada entero. Los primeros cuatro elementos llenan ambas colas. Cuando el receptor ejecuta `Offer`, ya hay sitio para la quinta elección. El quinto entero aún debe esperar a que el receptor ejecute `Recv`.
 
 Para recibir datos de un socket, haz que el adaptador envíe el valor decodificado por el otro extremo de la sesión antes de reintentar la recepción. Un controlador puede usar [takt](https://code.hybscloud.com/takt) para dirigir las notificaciones de finalización del backend, [tempo](https://code.hybscloud.com/tempo) para seguir el historial de eventos y [cove](https://code.hybscloud.com/cove) para [comprobar los permisos antes de cada intento](agents/advance.md).
 
@@ -95,7 +95,7 @@ Para recibir datos de un socket, haz que el adaptador envíe el valor decodifica
 
 ### Ramificación
 
-Usa `RecvBind` para tomar una decisión local a partir del valor recibido. Para indicar al otro extremo qué rama seguir, selecciona una etiqueta. Aquí la rama izquierda transmite un entero y la derecha termina de inmediato.
+Un rol puede usar `RecvBind` para tomar una decisión local a partir de un valor recibido. Si los dos roles deben seguir la misma rama, uno elige una etiqueta y el otro la recibe con `OfferBranch`. Aquí la rama izquierda transmite un entero y la derecha termina de inmediato.
 
 ```go
 client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
@@ -113,7 +113,7 @@ fmt.Println(a, b) // left left 1
 
 ### Protocolos recursivos
 
-`Loop` continúa con el estado de `kont.Left` y termina con el resultado de `kont.Right`. Estos roles acuerdan intercambiar tres enteros. Si la cantidad varía, [indica una rama antes de cada elemento y otra para terminar](rec_test.go#L15).
+`Loop` inicia la siguiente iteración con el estado de `kont.Left` o termina con el resultado de `kont.Right`. Aquí ambos roles esperan intercambiar exactamente tres enteros. Si la cantidad varía, [elige una rama antes de cada elemento y la otra para terminar](rec_test.go#L15).
 
 ```go
 counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
@@ -138,7 +138,7 @@ fmt.Println(status, values) // done [0 1 2]
 
 ### Delegación
 
-Para ceder un extremo de otra sesión, envía su `*sess.Endpoint`. Si el envío se bloquea, el emisor conserva la propiedad. Una vez encolado el puntero, el extremo queda en tránsito hasta que el receptor lo extrae de la cola. A partir de entonces, el nuevo propietario puede comunicarse con el interlocutor original.
+Para ceder un extremo de una sesión, envía su `*sess.Endpoint` a través de otra sesión. Si el envío no puede avanzar, el emisor conserva la propiedad. Cuando el puntero entra en la cola, el extremo queda en tránsito. Al extraer el puntero, el receptor adquiere la propiedad del extremo y ya puede comunicarse con el interlocutor original.
 
 ```go
 endpoint, peer := sess.New()
@@ -151,11 +151,15 @@ message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
 fmt.Println(message) // hello
 ```
 
+En el [ejemplo de aprobación para imprimir](approval_example_test.go), cada borrador tiene su propia sesión. El editor envía un extremo a la impresora junto con el texto y conserva el otro para comunicar su decisión y recibir la confirmación.
+
+Un borrador solo sustituye al anterior cuando entra en la cola de la impresora. El editor puede cambiar de revisor entre turnos. La decisión de imprimir o retirar el borrador es definitiva en cuanto el editor la pone en cola. En ambos casos, el editor recoge la confirmación de ese borrador aunque [otro más reciente se procese antes](approval_test.go#L101).
+
 ### Gestión de errores
 
-`RunError` y `RunErrorExpr` se detienen ante el primer `Throw` del tipo esperado que nadie haya capturado. **Comprueba primero `thrown`.** Si el puntero es distinto de nil, `*thrown` contiene la causa y el resultado del otro rol puede seguir pendiente. Si es nil, ambos resultados locales son definitivos.
+`RunError` y `RunErrorExpr` se detienen ante el primer `Throw` del tipo esperado que quede sin capturar. **Comprueba primero `thrown`.** Si el puntero es nil, ambos resultados locales son definitivos. En caso contrario, `*thrown` contiene la causa y el resultado del otro rol puede seguir pendiente.
 
-El servidor responde a `42` y rechaza `-1` mientras el cliente espera la respuesta. Cada iteración construye un nuevo par de roles.
+Cada iteración crea un nuevo par de roles. El servidor responde a `42`. Si recibe `-1`, lanza un error mientras el cliente espera la respuesta.
 
 ```go
 type RequestError struct{ Reason string }
@@ -183,7 +187,7 @@ for _, n := range []int{42, -1} {
 // negative request
 ```
 
-Si programas los pasos desde un controlador, pasa el rol Expr a `StepError[E]` o usa `sess.Reify(role)` para Cont. Ante un error del tipo esperado sin capturar, `AdvanceError[E]` devuelve un `Left` definitivo. Si la cola impide avanzar, devuelve la misma suspensión para reintentar.
+Para gestionar los errores paso a paso, pasa un rol Expr a `StepError[E]`. Si el rol es Cont, conviértelo primero con `sess.Reify(role)`. Ante un error del tipo esperado que quede sin capturar, `AdvanceError[E]` devuelve un `Left` definitivo. Si la operación de cola no puede avanzar, devuelve la misma suspensión para el siguiente intento.
 
 ```go
 ep, _ := sess.New()
@@ -197,7 +201,7 @@ fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
 
 Quien llama a la API coordina el acceso a los extremos. El transporte omite las comprobaciones de uso simultáneo y de uso después del cierre.
 
-- **Orden del protocolo.** Go comprueba cada operación de forma local. Empareja las acciones en cada rama. Como los datos y las elecciones viajan por separado, los dos roles pueden terminar aunque discrepen en el orden de las acciones.
+- **Orden del protocolo.** Go comprueba los tipos de cada operación por separado. En cada rama, empareja cada envío con una recepción y cada elección con la operación que la recibe. Los datos y las elecciones viajan en colas distintas, de modo que ambos roles pueden terminar aunque discrepen en el orden de las operaciones.
 - **Datos.** Para `Recv[T]`, el valor `v` de la cola debe satisfacer la aserción de tipo `v.(T)`. Un `Send[any]` que envía un `[]byte` es compatible con `Recv[[]byte]`, incluso si el slice es nil y conserva su tipo. Una interfaz nil como `any(nil)` carece de tipo dinámico.
 - **Propiedad.** Asigna a cada extremo y a cada suspensión activa un solo propietario a la vez. Para abandonar una operación pendiente, llama a `Discard` una sola vez cuando no haya ningún reintento en curso. Las transferencias ya realizadas se mantienen. [Almacenamiento compartido y delegación](agents/ownership.md)
 - **Cierre.** Deja de usar el extremo después de `Close`. El cierre es local y una recepción pendiente en el otro extremo seguirá esperando. Envía una marca de fin explícita si el receptor la necesita.
@@ -226,7 +230,7 @@ Consulta la [guía de medición](BENCHMARKS.md) para comparar intercambios compl
 
 ## Dependencias
 
-- [atomix](https://code.hybscloud.com/atomix) proporciona operaciones atómicas para los identificadores de sesión y los contadores de cierre.
+- [atomix](https://code.hybscloud.com/atomix) proporciona contadores atómicos para la numeración de las sesiones y las operaciones de cierre.
 - [kont](https://code.hybscloud.com/kont) representa las operaciones y sus continuaciones.
 - [iox](https://code.hybscloud.com/iox) proporciona `ErrWouldBlock` y una estrategia de espera adaptativa.
 - [lfq](https://code.hybscloud.com/lfq) proporciona colas sin bloqueos para un solo productor y un solo consumidor.

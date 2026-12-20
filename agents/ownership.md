@@ -20,6 +20,21 @@ The recipient may dequeue before the sender’s `Advance` returns. Plan how to f
 
 [Follow the delegated endpoint](../deleg_test.go#L15) through its first message.
 
+## Changing reviewers
+
+In the [print approval example](../approval_example_test.go), one goroutine drives the editor and printer in short turns. Each draft has a private session. The editor sends one endpoint to the printer with the text and keeps the other for the decision and receipt. The reviewer sees only the text.
+
+The editor [compares draft pointers](../approval_example_test.go#L62) to decide which draft is current. A [session serial](../serial.go#L9) can repeat while an older draft is still active.
+
+| Event | Editor’s next step |
+|---|---|
+| The inbox is full | Retry the same send after a dequeue or discard it to abandon the proposal. The previous draft stays current. |
+| The proposal enters the inbox | Make the new draft current and wait for the printer’s readiness message. |
+| The editor receives that message | If the draft is still current, ask the current reviewer whether to print. Otherwise, withdraw it without review. |
+| The editor queues its choice | Collect that draft’s receipt on either branch, even if a newer draft finishes first. Cancellation can no longer retract the choice. |
+
+The editor checks approval and queues the choice in one turn. The choice always fits because the draft’s choice queue is unused. If the application allows a reviewer change between those steps, [check permission again](advance.md#integrate-a-driver) before sending.
+
 ```sh
-GOWORK=off go test -timeout=120s -run '^(ExampleRun|ExampleEndpoint_delegation|TestDelegStepping|TestDelegThreePartyChain)$' -v .
+GOWORK=off go test -timeout=120s -run '^(ExampleRun|ExampleEndpoint_delegation|ExampleAdvance_approval|TestApproval.*|TestDelegStepping|TestDelegThreePartyChain)$' -v .
 ```
