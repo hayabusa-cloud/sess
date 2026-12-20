@@ -1,3 +1,5 @@
+# sess
+
 [![Go Reference](https://pkg.go.dev/badge/code.hybscloud.com/sess.svg)](https://pkg.go.dev/code.hybscloud.com/sess)
 [![Benchmarks](https://github.com/hayabusa-cloud/sess/actions/workflows/benchmarks.yml/badge.svg)](https://github.com/hayabusa-cloud/sess/actions/workflows/benchmarks.yml)
 [![Coverage Status](https://codecov.io/gh/hayabusa-cloud/sess/graph/badge.svg)](https://codecov.io/gh/hayabusa-cloud/sess)
@@ -5,113 +7,61 @@
 
 **English** | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [日本語](README.ja.md) | [Français](README.fr.md)
 
-# sess
-
-Two peers need to agree on the types and order of their messages. In `sess`, the **Cont** and **Expr** worlds give you two equivalent ways to write each role’s protocol in Go.
+Typed two-party protocols in Go.
 
 ## Overview
 
-`sess` represents each protocol action as an algebraic effect on [kont](https://code.hybscloud.com/kont). A role can send or receive a value, choose or follow a branch, and close its endpoint.
+Package sess is a Go library for describing and running both sides of a conversation over bounded in-memory queues. Each side has a *role*, a program that specifies what that peer sends, receives or chooses next.
 
-Use **Cont** (`kont.Eff[A]`) to compose a role with Go functions. `RecvBind` passes the received value to a function that returns the rest of the role’s protocol. `Run` drives both roles. Use `Exec` for one endpoint while its peer runs separately.
-
-Use **Expr** (`kont.Expr[A]`) to represent the remaining work as explicit continuation frames. A driver such as an `io_uring` event loop can call `kont.Step(cont)` or `sess.Step(expr)`. Both return a result or a suspension. For a pending session operation, pass its suspension to `sess.Advance`. If a receive returns `iox.ErrWouldBlock`, keep the same suspension and retry after the peer sends.
-
-In both versions, the role receives an `int`, performs a local `Close`, and returns the value. Pair it with a sender using `Run` for Cont or `RunExpr` for Expr.
-
-```go
-contReceiver := sess.RecvBind(sess.CloseDone[int])
-exprReceiver := sess.ExprRecvBind(sess.ExprCloseDone[int])
-```
-
-## Composition Boundary
-
-The endpoints exchange payloads and branch choices through bounded queues. Enqueuing into a full queue or dequeuing from an empty one returns `iox.ErrWouldBlock`. A driver can use `takt` to match backend completions, `tempo` to track event history, and `cove` to check the current context before each attempt. The endpoint transport treats `iox.ErrMore` as a dispatcher error.
-
-## Installation
-
-```bash
-go get code.hybscloud.com/sess
-```
-
-Requires Go 1.27+.
-
-## Session Operations
-
-Go checks each operation’s payload and reply types. Pair each send with a `Recv[T]` so that the type assertion `v.(T)` succeeds for every payload `v` at that step. For example, `Recv[[]byte]` can receive a `[]byte` sent with `Send[any]`. Pair each branch selection with an `Offer`. Payloads and branch choices travel in separate queues, so a run can finish even when the roles disagree on action order.
-
-| Operation | Dual | Transport backpressure |
-|-----------|------|-----------|
-| `Send[T]` — send a value | `Recv[T]` — receive a value | `iox.ErrWouldBlock` |
-| `SelectL` / `SelectR` — choose a branch | `Offer` — follow the peer's choice | `iox.ErrWouldBlock` |
-| `Close` — signal local close | `Close` | Never |
-
-## Usage
-
-Use `Run` to drive both roles on one goroutine, `Exec` for one externally managed endpoint, and `Step` with `Advance` when a driver chooses when to retry.
-
-### Send and Receive
-
-A successful send enqueues the payload. If the sender needs to know that the peer processed it, have the peer send an acknowledgment after processing.
+Consider a client that sends an integer and a server that receives it. `SendThen` describes what follows the send. `RecvBind` passes the received value to a function that builds the rest of the server’s role. `Run` connects the roles and returns both local results.
 
 ```go
 client := sess.SendThen(42, sess.CloseDone("ok"))
 server := sess.RecvBind(func(n int) kont.Eff[string] {
 	return sess.CloseDone(fmt.Sprintf("got %d", n))
 })
-a, b := sess.Run(client, server) // "ok", "got 42"
-```
-
-Expr equivalent: `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone`, `RunExpr`.
-
-### Branching
-
-One side selects a branch; the dual side offers both branches and follows the selection.
-
-```go
-client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
-server := sess.OfferBranch(
-	func() kont.Eff[string] {
-		return sess.RecvBind(func(n int) kont.Eff[string] {
-			return sess.CloseDone(fmt.Sprintf("left %d", n))
-		})
-	},
-	func() kont.Eff[string] { return sess.CloseDone("right") },
-)
 a, b := sess.Run(client, server)
+fmt.Println(a, b) // ok got 42
 ```
 
-### Recursive Protocols
+The client’s `"ok"` is its own return value. A successful send means that `42` entered the queue. To confirm processing, [have the server reply](example_test.go#L16) after its last use of the data.
 
-Protocols that repeat use `Loop` with `Either`: `Left` continues the loop, `Right` terminates.
+An application’s event loop can also drive the same role one operation at a time. If a queue is empty or full, a *suspension* holds the pending operation and the rest of the role. The driver can give the peer a turn and retry without repeating earlier sends.
+
+## Installation
+
+```sh
+go get code.hybscloud.com/sess
+```
+
+Use Go 1.27 or later. For production builds and benchmarks, use [Atomix Go](https://github.com/hayabusa-cloud/go/releases).
+
+The examples use `fmt`, `code.hybscloud.com/sess`, [kont](https://code.hybscloud.com/kont) and [iox](https://code.hybscloud.com/iox).
+
+## Execution model
+
+Each session operation is an algebraic effect in `kont`. The role requests an action and the runner supplies its reply. **Cont** (`kont.Eff[A]`) uses Go functions to describe what comes next. **Expr** (`kont.Expr[A]`) stores that work in explicit frames. Both receivers below close their local endpoint and return the integer.
 
 ```go
-counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
-	if i >= 3 {
-		return sess.CloseDone(kont.Right[int, string]("done"))
-	}
-	return sess.SendThen(i, kont.Pure(kont.Left[int, string](i+1)))
-})
+contReceiver := sess.RecvBind(sess.CloseDone[int])
+exprReceiver := sess.ExprRecvBind(sess.ExprCloseDone[int])
+
+_, a := sess.Run(sess.SendThen(42, sess.CloseDone("ok")), contReceiver)
+_, b := sess.RunExpr(sess.ExprSendThen(42, sess.ExprCloseDone("ok")), exprReceiver)
+fmt.Println(a, b) // 42 42
 ```
 
-### Delegation
+| Scheduling | Cont | Expr |
+|---|---|---|
+| Run both roles on the calling goroutine with a new pair | `sess.Run` | `sess.RunExpr` |
+| Run one role on an existing endpoint | `sess.Exec` | `sess.ExecExpr` |
+| Let a driver schedule individual operations | `kont.Step` → `sess.Advance` | `sess.Step` → `sess.Advance` |
 
-A successful send puts the endpoint in transit until the receiver dequeues it. If the send returns `iox.ErrWouldBlock`, the sender keeps ownership.
-
-```go
-endpoint, peer := sess.New()
-delegator := sess.SendThen(endpoint, sess.CloseDone(struct{}{}))
-acceptor := sess.RecvBind(sess.CloseDone[*sess.Endpoint])
-_, received := sess.Run(delegator, acceptor)
-
-sess.Exec(received, sess.SendThen("hello", sess.CloseDone(struct{}{})))
-message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
-fmt.Println(message) // hello
-```
+The paired runners back off when neither role advances. Let callbacks return so the other role gets a turn. A single-endpoint runner can wait for its peer, so arrange for that peer to run independently.
 
 ### Stepping
 
-`Step` exposes the pending receive. `Advance` returns the same suspension while the queue is empty. After the peer sends, retrying that suspension obtains the value.
+`sess.New` creates two connected endpoints. Here `sess.Step` stops at a receive. `Advance` tries it once and returns immediately because the queue is empty. After the peer sends, the driver retries with the same suspension.
 
 ```go
 sender, receiver := sess.New()
@@ -124,91 +74,146 @@ value, next, err := sess.Advance(receiver, pending)
 fmt.Println(value, next == nil, err) // 42 true <nil>
 ```
 
-### Error Handling
+**Use the result when the returned suspension is nil.** A successful `Advance` consumes the old suspension and may return a new one. On `iox.ErrWouldBlock`, keep the original suspension. The session transport never returns `iox.ErrMore`.
 
-An error-aware paired run ends when it dispatches a matching uncaught `Throw`. Check the returned `thrown` before interpreting the peer’s `Either`.
+### Backpressure
+
+Each direction has two independent four-slot queues. One carries payloads and the other carries branch choices. Each preserves its own order. The operation that frees space depends on which queue filled up.
+
+| Pending operation | Why it waits | Peer action that allows a retry |
+|---|---|---|
+| `Send[T]` | Payload queue full | `Recv` |
+| `Recv[T]` | Payload queue empty | `Send` |
+| `SelectL` or `SelectR` | Choice queue full | `Offer` |
+| `Offer` | Choice queue empty | `SelectL` or `SelectR` |
+
+In the [five-item example](example_test.go#L33), each item starts with a left choice followed by an integer. After four items, both queues are full. The peer’s `Offer` lets the fifth choice through. The integer still has to wait for a `Recv`.
+
+For socket input, let the adapter send the decoded value through the peer endpoint before retrying the receive. A driver can use [takt](https://code.hybscloud.com/takt) to route backend completions, [tempo](https://code.hybscloud.com/tempo) to track event history and [cove](https://code.hybscloud.com/cove) to [check permission before each attempt](agents/advance.md).
+
+## Session operations
+
+### Branching
+
+Use `RecvBind` to decide locally from a received value. To tell the peer which branch to follow, select a label. Here the left branch carries an integer and the right branch ends immediately.
 
 ```go
-client := kont.ExprThrowError[string, string]("boom")
-server := sess.ExprRecvBind(func(v string) kont.Expr[string] {
-	return sess.ExprCloseDone("recv: " + v)
-})
-
-clientResult, serverResult, thrown := sess.RunErrorExpr[string](client, server)
-if thrown != nil {
-	// Global session abort.
-	fmt.Println("session aborted:", *thrown)
-	// The peer-side Either may still be locally unresolved.
-	_ = clientResult
-	_ = serverResult
-	return
-}
-
-// No uncaught session-wide throw: both Either values are final local outcomes.
-fmt.Println(clientResult, serverResult)
+client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
+server := sess.OfferBranch(
+	func() kont.Eff[string] {
+		return sess.RecvBind(func(n int) kont.Eff[string] {
+			return sess.CloseDone(fmt.Sprintf("left %d", n))
+		})
+	},
+	func() kont.Eff[string] { return sess.CloseDone("right") },
+)
+a, b := sess.Run(client, server)
+fmt.Println(a, b) // left left 1
 ```
 
-In brief:
+### Recursive protocols
 
-- `thrown == nil`: both `Either` values are final local outcomes.
-- `thrown != nil`: the paired run aborted globally; `*thrown` is the uncaught throw, and a peer-side `Either` may still be unresolved.
+`Loop` continues with the state in `kont.Left` and finishes with the result in `kont.Right`. These roles agree on three integers. For a variable number of items, [send a choice before each item and another to finish](rec_test.go#L15).
 
-## Execution Model
+```go
+counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
+	if i >= 3 {
+		return sess.CloseDone(kont.Right[int, string]("done"))
+	}
+	return sess.SendThen(i, kont.Pure(kont.Left[int, string](i+1)))
+})
 
-| Function | Description |
-|----------|-------------|
-| `Run` / `RunExpr` | Run both sides on one goroutine, creating an endpoint pair internally |
-| `Exec` / `ExecExpr` | Run one side on a pre-created endpoint |
-| `Step` + `Advance` | Evaluate one effect at a time for external event loops |
+type Batch = kont.Either[[]int, []int]
+collector := sess.Loop([]int(nil), func(values []int) kont.Eff[Batch] {
+	if len(values) == 3 {
+		return sess.CloseDone(kont.Right[[]int, []int](values))
+	}
+	return sess.RecvBind(func(n int) kont.Eff[Batch] {
+		return kont.Pure(kont.Left[[]int, []int](append(values, n)))
+	})
+})
+status, values := sess.Run(counter, collector)
+fmt.Println(status, values) // done [0 1 2]
+```
 
-Compare allocation counts for complete protocols and for retrying a full queue. [Benchmark guide](BENCHMARKS.md)
+### Delegation
 
-## Contract
+To hand off one end of another session, send its `*sess.Endpoint`. A blocked send leaves it with the sender. Successful enqueue puts it in transit until the receiver dequeues it. The new owner can then talk to the original peer.
 
-`sess` exposes a trusted-caller transport API. Each endpoint is intended for use by one goroutine at a time, and the hot path intentionally omits concurrent-use guards and post-`Close` checks.
+```go
+endpoint, peer := sess.New()
+delegator := sess.SendThen(endpoint, sess.CloseDone(struct{}{}))
+acceptor := sess.RecvBind(sess.CloseDone[*sess.Endpoint])
+_, received := sess.Run(delegator, acceptor)
 
-If a payload type is an interface, the value must still carry a concrete dynamic type. Nil interface values such as `any(nil)` or `error(nil)` are outside the contract; if nil is semantically meaningful, use a nil value of a concrete type or wrap it explicitly.
+sess.Exec(received, sess.SendThen("hello", sess.CloseDone(struct{}{})))
+message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
+fmt.Println(message) // hello
+```
 
-Fused constructors such as `ExprSendThen` build single-use expressions. Build the role again for each run.
+### Error handling
 
-## API
+`RunError` and `RunErrorExpr` stop at the first matching uncaught `Throw`. **Check `thrown` first.** If it is non-nil, `*thrown` is the cause and the other role’s result may still be unresolved. If it is nil, both local results are final.
 
-| Category | Cont | Expr |
-|----------|------|------|
-| Constructors | `SendThen`, `RecvBind`, `CloseDone`, `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone`, `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
-| Recursion | `Loop` | `ExprLoop` |
-| Execution | `Exec`, `Run` | `ExecExpr`, `RunExpr` |
-| Error execution | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
-| Stepping | `kont.Step`, `Advance` | `Step`, `Advance`, `StepError`, `AdvanceError` |
-| Bridge | `Reify` (Cont→Expr), `Reflect` (Expr→Cont) | |
-| Transport | `New` → `(*Endpoint, *Endpoint)` | |
-
-## Practical Recipes
-
-`RunErrorExpr` creates the endpoint pair. Change the request from `42` to `-1` to read the server’s rejection from `thrown`.
+The server replies to `42` and rejects `-1` while the client is waiting for a reply. Each iteration builds a fresh pair of roles.
 
 ```go
 type RequestError struct{ Reason string }
 
-client := sess.ExprSendThen(42, sess.ExprRecvBind(sess.ExprCloseDone[string]))
-server := sess.ExprRecvBind(func(n int) kont.Expr[string] {
-	if n < 0 {
-		return kont.ExprThrowError[RequestError, string](RequestError{Reason: "negative request"})
-	}
-	return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
-})
+for _, n := range []int{42, -1} {
+	client := sess.ExprSendThen(n, sess.ExprRecvBind(sess.ExprCloseDone[string]))
+	server := sess.ExprRecvBind(func(n int) kont.Expr[string] {
+		if n < 0 {
+			return kont.ExprThrowError[RequestError, string](RequestError{Reason: "negative request"})
+		}
+		return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
+	})
 
-clientResult, serverResult, thrown := sess.RunErrorExpr[RequestError](client, server)
-if thrown != nil {
-	fmt.Println(thrown.Reason)
-	return
+	a, b, thrown := sess.RunErrorExpr[RequestError](client, server)
+	if thrown != nil {
+		fmt.Println(thrown.Reason)
+		continue
+	}
+	reply, _ := a.GetRight()
+	status, _ := b.GetRight()
+	fmt.Println(reply, status)
 }
-reply, _ := clientResult.GetRight()
-status, _ := serverResult.GetRight()
-fmt.Println(reply, status) // got 42 ok
+// Output:
+// got 42 ok
+// negative request
 ```
 
-For socket input in a proactor loop, create the endpoint pair with `sess.New()` and pass any suspension from `StepError` to `AdvanceError`. If a receive returns `iox.ErrWouldBlock`, keep that suspension. Retry it after the adapter sends the decoded value through the peer endpoint.
+For a driver, use `StepError[E]` with an Expr role or pass `sess.Reify(role)` for Cont. `AdvanceError[E]` returns a matching uncaught throw as a final `Left`. A blocked queue operation still returns the same suspension for retry.
+
+```go
+ep, _ := sess.New()
+_, pending := sess.StepError[string](kont.ExprThrowError[string, int]("boom"))
+result, next, err := sess.AdvanceError[string](ep, pending)
+cause, ok := result.GetLeft()
+fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
+```
+
+## Contract
+
+The caller coordinates access to endpoints. The transport omits checks for concurrent use and use after close.
+
+- **Protocol order.** Go checks each operation locally. Pair the actions on every branch. Because payloads and choices travel separately, both roles can finish even if they disagree on the order of those actions.
+- **Payloads.** For `Recv[T]`, the queued value `v` must satisfy `v.(T)`. A `Send[any]` carrying a `[]byte` works with `Recv[[]byte]`, even for a typed nil slice. A nil interface such as `any(nil)` has no dynamic type.
+- **Ownership.** Give each endpoint and live suspension one owner at a time. To abandon a pending operation, call `Discard` once, with no retry in progress. Earlier transfers remain in effect. [Shared storage and delegation](agents/ownership.md)
+- **Close.** Retire an endpoint after `Close`. Closing is local and leaves a peer’s pending receive waiting. Send an explicit end marker if the peer needs one.
+- **Reuse.** Build [fresh roles](step_test.go#L18) for each run with fused Expr constructors such as `ExprSendThen`, including any shared suffix. Copies of a pending `Reify` result share a single invocation.
+
+## API
+
+| Operation | Cont | Expr |
+|---|---|---|
+| Exchange | `SendThen`, `RecvBind`, `CloseDone` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone` |
+| Choice | `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
+| Repetition | `Loop` | `ExprLoop` |
+| Typed errors | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
+| Conversion | `Reify` → Expr | `Reflect` → Cont |
+
+See the [benchmark guide](BENCHMARKS.md) to compare complete exchanges with individual retries on a full queue.
 
 ## References
 
@@ -221,13 +226,13 @@ For socket input in a proactor loop, create the endpoint pair with `sess.New()` 
 
 ## Dependencies
 
-- [code.hybscloud.com/atomix](https://code.hybscloud.com/atomix) — Atomic session identifiers and close counts
-- [code.hybscloud.com/kont](https://code.hybscloud.com/kont) — Delimited continuations and algebraic effects
-- [code.hybscloud.com/iox](https://code.hybscloud.com/iox) — Non-blocking semantics (`ErrWouldBlock`, `Backoff`)
-- [code.hybscloud.com/lfq](https://code.hybscloud.com/lfq) — Lock-free FIFO queues
+- [atomix](https://code.hybscloud.com/atomix) supplies atomic session identifiers and close counters.
+- [kont](https://code.hybscloud.com/kont) represents operations and their continuations.
+- [iox](https://code.hybscloud.com/iox) provides `ErrWouldBlock` and adaptive backoff.
+- [lfq](https://code.hybscloud.com/lfq) provides lock-free single-producer, single-consumer queues.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE)
 
 ©2026 [Hayabusa Cloud Co., Ltd.](https://code.hybscloud.com)

@@ -1,3 +1,5 @@
+# sess
+
 [![Go Reference](https://pkg.go.dev/badge/code.hybscloud.com/sess.svg)](https://pkg.go.dev/code.hybscloud.com/sess)
 [![Benchmarks](https://github.com/hayabusa-cloud/sess/actions/workflows/benchmarks.yml/badge.svg)](https://github.com/hayabusa-cloud/sess/actions/workflows/benchmarks.yml)
 [![Coverage Status](https://codecov.io/gh/hayabusa-cloud/sess/graph/badge.svg)](https://codecov.io/gh/hayabusa-cloud/sess)
@@ -5,113 +7,61 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | **Español** | [日本語](README.ja.md) | [Français](README.fr.md)
 
-# sess
-
-Los dos participantes deben acordar los tipos de los mensajes y el orden en que los intercambian. En `sess`, los mundos **Cont** y **Expr** ofrecen dos formas equivalentes de escribir en Go el protocolo de cada rol.
+Protocolos tipados entre dos participantes en Go.
 
 ## Descripción general
 
-`sess` representa cada acción del protocolo como un efecto algebraico que se ejecuta con [kont](https://code.hybscloud.com/kont). Un rol puede enviar o recibir un valor, elegir una rama o seguir la que eligió el otro participante, y cerrar su extremo de la sesión.
+El paquete `sess` permite definir y ejecutar en Go los dos lados de una conversación a través de colas en memoria de capacidad limitada. Cada participante desempeña un *rol*, un programa que indica qué envía, qué recibe o qué rama elige en cada paso.
 
-Use **Cont** (`kont.Eff[A]`) para componer un rol con funciones de Go. `RecvBind` pasa el valor recibido a una función que devuelve el resto del protocolo del rol. `Run` ejecuta ambos roles. Use `Exec` para un solo extremo si el otro se ejecuta por separado.
-
-Use **Expr** (`kont.Expr[A]`) para representar el trabajo pendiente mediante marcos de continuación explícitos. Un controlador, como un bucle de eventos basado en `io_uring`, puede llamar a `kont.Step(cont)` o a `sess.Step(expr)`. Ambas funciones devuelven un resultado o una suspensión. Si hay una operación de sesión pendiente, pase su suspensión a `sess.Advance`. Si la recepción devuelve `iox.ErrWouldBlock`, conserve la misma suspensión y vuelva a intentarlo cuando el otro participante haya enviado el valor.
-
-Ambas versiones del mismo rol reciben un `int`, ejecutan `Close` en su endpoint y devuelven el valor recibido. Empareje el receptor con un emisor mediante `Run` en Cont o `RunExpr` en Expr.
-
-```go
-contReceiver := sess.RecvBind(sess.CloseDone[int])
-exprReceiver := sess.ExprRecvBind(sess.ExprCloseDone[int])
-```
-
-## Límite de composición
-
-Los dos extremos intercambian datos y elecciones de rama mediante colas de capacidad limitada. Intentar insertar en una cola llena o extraer de una cola vacía devuelve `iox.ErrWouldBlock`. El controlador puede usar `takt` para asociar las finalizaciones con sus solicitudes, `tempo` para seguir el historial de eventos y `cove` para comprobar el contexto antes de cada intento. El transporte trata `iox.ErrMore` como un error del despachador.
-
-## Instalación
-
-```bash
-go get code.hybscloud.com/sess
-```
-
-Requiere Go 1.27+.
-
-## Operaciones de sesión
-
-Go comprueba los tipos de los datos y de la respuesta de cada operación. A cada envío le corresponde un `Recv[T]` tal que la aserción de tipo `v.(T)` se cumpla para cada valor `v` que pueda enviarse en ese paso. Por ejemplo, `Recv[[]byte]` puede recibir un `[]byte` enviado con `Send[any]`. A cada elección de rama le corresponde un `Offer`. Los datos y las elecciones viajan por colas separadas, por lo que la ejecución puede terminar aunque los roles discrepen en el orden de las operaciones.
-
-| Operación                               | Dual                                 | Contrapresión |
-|-----------------------------------------|--------------------------------------|---------------------|
-| `Send[T]` — enviar un valor             | `Recv[T]` — recibir un valor         | `iox.ErrWouldBlock` |
-| `SelectL` / `SelectR` — elegir una rama | `Offer` — seguir la elección del par | `iox.ErrWouldBlock` |
-| `Close` — señalar el cierre local       | `Close`                              | Nunca               |
-
-## Uso
-
-Use `Run` para ejecutar ambos roles en una goroutine, `Exec` para un endpoint gestionado externamente y `Step` con `Advance` cuando el controlador decide cuándo reintentar.
-
-### Envío y recepción
-
-Un envío correcto encola la carga. Si el emisor necesita saber que el otro extremo la ha procesado, haga que este envíe una confirmación después de procesarla.
+Supongamos que un cliente envía un entero y un servidor lo recibe. `SendThen` describe qué hacer después del envío. `RecvBind` pasa el valor recibido a una función que construye el resto del rol del servidor. `Run` conecta ambos roles y devuelve sus respectivos resultados.
 
 ```go
 client := sess.SendThen(42, sess.CloseDone("ok"))
 server := sess.RecvBind(func(n int) kont.Eff[string] {
 	return sess.CloseDone(fmt.Sprintf("got %d", n))
 })
-a, b := sess.Run(client, server) // "ok", "got 42"
-```
-
-Equivalente Expr: `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone`, `RunExpr`.
-
-### Ramificación
-
-Un lado selecciona una rama; el lado dual ofrece ambas ramas y sigue la selección.
-
-```go
-client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
-server := sess.OfferBranch(
-	func() kont.Eff[string] {
-		return sess.RecvBind(func(n int) kont.Eff[string] {
-			return sess.CloseDone(fmt.Sprintf("left %d", n))
-		})
-	},
-	func() kont.Eff[string] { return sess.CloseDone("right") },
-)
 a, b := sess.Run(client, server)
+fmt.Println(a, b) // ok got 42
 ```
 
-### Protocolos recursivos
+El valor `"ok"` es el resultado local del cliente. Que el envío haya tenido éxito significa que `42` entró en la cola. Si el cliente necesita confirmar que el servidor terminó de procesar los datos, [el servidor puede responder](example_test.go#L16) cuando deje de usarlos.
 
-Los protocolos repetitivos usan `Loop` con `Either`: `Left` continúa el bucle, `Right` lo termina.
+El bucle de eventos de la aplicación también puede ejecutar ese mismo rol. Si una cola está vacía o llena, una *suspensión* conserva la operación pendiente y el resto del rol. El controlador puede dar paso al otro participante y reintentar la operación sin repetir los envíos anteriores.
+
+## Instalación
+
+```sh
+go get code.hybscloud.com/sess
+```
+
+Se requiere Go 1.27 o posterior. Para las compilaciones de producción y medir el rendimiento, usa [Atomix Go](https://github.com/hayabusa-cloud/go/releases).
+
+Los ejemplos usan `fmt`, `code.hybscloud.com/sess`, [kont](https://code.hybscloud.com/kont) e [iox](https://code.hybscloud.com/iox).
+
+## Modelo de ejecución
+
+Cada operación de sesión es un efecto algebraico de `kont`. El rol solicita una acción y el ejecutor le entrega la respuesta. **Cont** (`kont.Eff[A]`) describe lo que sigue mediante funciones de Go. **Expr** (`kont.Expr[A]`) guarda ese trabajo en marcos explícitos. Los dos receptores siguientes cierran su extremo local y devuelven el entero recibido.
 
 ```go
-counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
-	if i >= 3 {
-		return sess.CloseDone(kont.Right[int, string]("done"))
-	}
-	return sess.SendThen(i, kont.Pure(kont.Left[int, string](i+1)))
-})
+contReceiver := sess.RecvBind(sess.CloseDone[int])
+exprReceiver := sess.ExprRecvBind(sess.ExprCloseDone[int])
+
+_, a := sess.Run(sess.SendThen(42, sess.CloseDone("ok")), contReceiver)
+_, b := sess.RunExpr(sess.ExprSendThen(42, sess.ExprCloseDone("ok")), exprReceiver)
+fmt.Println(a, b) // 42 42
 ```
 
-### Delegación
+| Planificación | Cont | Expr |
+|---|---|---|
+| Crear un par de extremos y ejecutar ambos roles en la goroutine que hizo la llamada | `sess.Run` | `sess.RunExpr` |
+| Ejecutar un rol en un extremo existente | `sess.Exec` | `sess.ExecExpr` |
+| Dejar que el controlador programe cada operación | `kont.Step` → `sess.Advance` | `sess.Step` → `sess.Advance` |
 
-Tras un envío correcto, el endpoint queda en tránsito hasta que el receptor lo retira de la cola. Si el envío devuelve `iox.ErrWouldBlock`, el emisor conserva la propiedad del endpoint.
+Cuando ninguno de los dos roles puede avanzar, el ejecutor que los coordina espera antes de reintentar. Procura que los callbacks devuelvan el control pronto para que el otro rol pueda ejecutarse. Si ejecutas un solo extremo, este puede quedar a la espera del otro. Asegúrate de que su interlocutor pueda avanzar de forma independiente.
 
-```go
-endpoint, peer := sess.New()
-delegator := sess.SendThen(endpoint, sess.CloseDone(struct{}{}))
-acceptor := sess.RecvBind(sess.CloseDone[*sess.Endpoint])
-_, received := sess.Run(delegator, acceptor)
+### Ejecución paso a paso
 
-sess.Exec(received, sess.SendThen("hello", sess.CloseDone(struct{}{})))
-message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
-fmt.Println(message) // hello
-```
-
-### Paso a paso
-
-`Step` expone la recepción pendiente. Mientras la cola está vacía, `Advance` devuelve la misma suspensión. Cuando el otro extremo envía el valor, un nuevo intento con esa suspensión lo recibe.
+`sess.New` crea dos extremos conectados. Aquí `sess.Step` se detiene en una recepción. `Advance` intenta recibir una vez y devuelve el control de inmediato porque la cola está vacía. Cuando el otro extremo envía el dato, el controlador reintenta la operación con la misma suspensión.
 
 ```go
 sender, receiver := sess.New()
@@ -124,91 +74,146 @@ value, next, err := sess.Advance(receiver, pending)
 fmt.Println(value, next == nil, err) // 42 true <nil>
 ```
 
-### Manejo de errores
+**Usa el resultado cuando la suspensión devuelta sea nil.** Si `Advance` tiene éxito, consume la suspensión anterior y puede devolver una nueva. Si devuelve `iox.ErrWouldBlock`, conserva la original. El transporte de sesión nunca devuelve `iox.ErrMore`.
 
-Una ejecución emparejada con manejo de errores termina cuando procesa un `Throw` del tipo esperado que no se ha capturado. Compruebe el valor devuelto en `thrown` antes de interpretar el `Either` del otro extremo.
+### Contrapresión
+
+En cada sentido hay dos colas independientes de cuatro posiciones. Una lleva datos y la otra, elecciones de rama. Cada cola conserva su propio orden. La operación que libera espacio depende de qué cola se haya llenado.
+
+| Operación pendiente | Motivo de la espera | Acción del otro extremo que permite reintentar |
+|---|---|---|
+| `Send[T]` | Cola de datos llena | `Recv` |
+| `Recv[T]` | Cola de datos vacía | `Send` |
+| `SelectL` o `SelectR` | Cola de elecciones llena | `Offer` |
+| `Offer` | Cola de elecciones vacía | `SelectL` o `SelectR` |
+
+En el [ejemplo de cinco elementos](example_test.go#L33), cada elemento comienza con la elección de la rama izquierda, seguida de un entero. Tras cuatro elementos, ambas colas están llenas. Cuando el receptor ejecuta `Offer`, ya cabe la quinta elección. El entero sigue esperando a que el receptor ejecute `Recv`.
+
+Para recibir datos de un socket, haz que el adaptador envíe el valor decodificado por el otro extremo de la sesión antes de reintentar la recepción. Un controlador puede usar [takt](https://code.hybscloud.com/takt) para dirigir las notificaciones de finalización del backend, [tempo](https://code.hybscloud.com/tempo) para seguir el historial de eventos y [cove](https://code.hybscloud.com/cove) para [comprobar los permisos antes de cada intento](agents/advance.md).
+
+## Operaciones de sesión
+
+### Ramificación
+
+Usa `RecvBind` para tomar una decisión local a partir del valor recibido. Para indicar al otro extremo qué rama seguir, selecciona una etiqueta. Aquí la rama izquierda transmite un entero y la derecha termina de inmediato.
 
 ```go
-client := kont.ExprThrowError[string, string]("boom")
-server := sess.ExprRecvBind(func(v string) kont.Expr[string] {
-	return sess.ExprCloseDone("recv: " + v)
-})
-
-clientResult, serverResult, thrown := sess.RunErrorExpr[string](client, server)
-if thrown != nil {
-	// Aborto global de la sesión.
-	fmt.Println("session aborted:", *thrown)
-	// El Either del par puede seguir aún sin resolverse localmente.
-	_ = clientResult
-	_ = serverResult
-	return
-}
-
-// Sin Throw global no capturado: ambos Either son resultados locales finales.
-fmt.Println(clientResult, serverResult)
+client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
+server := sess.OfferBranch(
+	func() kont.Eff[string] {
+		return sess.RecvBind(func(n int) kont.Eff[string] {
+			return sess.CloseDone(fmt.Sprintf("left %d", n))
+		})
+	},
+	func() kont.Eff[string] { return sess.CloseDone("right") },
+)
+a, b := sess.Run(client, server)
+fmt.Println(a, b) // left left 1
 ```
 
-En resumen:
+### Protocolos recursivos
 
-- `thrown == nil`: ambos valores `Either` son resultados locales finales.
-- `thrown != nil`: la ejecución emparejada se abortó globalmente; `*thrown` es el `Throw` no capturado y el `Either` del par puede seguir aún sin resolverse.
+`Loop` continúa con el estado de `kont.Left` y termina con el resultado de `kont.Right`. Estos roles acuerdan intercambiar tres enteros. Si la cantidad varía, [indica una rama antes de cada elemento y otra para terminar](rec_test.go#L15).
 
-## Modelo de ejecución
+```go
+counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
+	if i >= 3 {
+		return sess.CloseDone(kont.Right[int, string]("done"))
+	}
+	return sess.SendThen(i, kont.Pure(kont.Left[int, string](i+1)))
+})
 
-| Función             | Descripción                                                                  |
-|---------------------|------------------------------------------------------------------------------|
-| `Run` / `RunExpr`   | Ejecuta ambos lados en una goroutine — crea internamente un par de endpoints |
-| `Exec` / `ExecExpr` | Ejecuta un lado sobre un endpoint precreado                                  |
-| `Step` + `Advance`  | Evalúa un efecto a la vez, para bucles de eventos externos                   |
+type Batch = kont.Either[[]int, []int]
+collector := sess.Loop([]int(nil), func(values []int) kont.Eff[Batch] {
+	if len(values) == 3 {
+		return sess.CloseDone(kont.Right[[]int, []int](values))
+	}
+	return sess.RecvBind(func(n int) kont.Eff[Batch] {
+		return kont.Pure(kont.Left[[]int, []int](append(values, n)))
+	})
+})
+status, values := sess.Run(counter, collector)
+fmt.Println(status, values) // done [0 1 2]
+```
 
-Compare las asignaciones de memoria de protocolos completos y de los reintentos sobre una cola llena. [Guía de benchmarks](BENCHMARKS.md)
+### Delegación
 
-## Contrato
+Para ceder un extremo de otra sesión, envía su `*sess.Endpoint`. Si el envío se bloquea, el emisor conserva la propiedad. Una vez encolado el puntero, el extremo queda en tránsito hasta que el receptor lo extrae de la cola. A partir de entonces, el nuevo propietario puede comunicarse con el interlocutor original.
 
-`sess` expone una API de transporte orientada a llamadores de confianza. Cada endpoint está pensado para ser usado por una sola goroutine a la vez, y la ruta crítica omite deliberadamente las verificaciones de uso concurrente y las comprobaciones después de `Close`.
+```go
+endpoint, peer := sess.New()
+delegator := sess.SendThen(endpoint, sess.CloseDone(struct{}{}))
+acceptor := sess.RecvBind(sess.CloseDone[*sess.Endpoint])
+_, received := sess.Run(delegator, acceptor)
 
-Si el tipo de la carga útil es una interfaz, el valor debe seguir portando un tipo dinámico concreto. Los valores de interfaz nil como `any(nil)` o `error(nil)` quedan fuera del contrato; si nil tiene significado semántico, use un valor nil de un tipo concreto o un envoltorio explícito.
+sess.Exec(received, sess.SendThen("hello", sess.CloseDone(struct{}{})))
+message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
+fmt.Println(message) // hello
+```
 
-Los constructores fusionados, como `ExprSendThen`, crean expresiones de un solo uso. Vuelva a construir el rol para cada ejecución.
+### Gestión de errores
 
-## API
+`RunError` y `RunErrorExpr` se detienen ante el primer `Throw` del tipo esperado que nadie haya capturado. **Comprueba primero `thrown`.** Si el puntero es distinto de nil, `*thrown` contiene la causa y el resultado del otro rol puede seguir pendiente. Si es nil, ambos resultados locales son definitivos.
 
-| Categoría             | Cont                                                                             | Expr                                                                                                     |
-|-----------------------|----------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------|
-| Constructores         | `SendThen`, `RecvBind`, `CloseDone`, `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone`, `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
-| Recursión             | `Loop`                                                                           | `ExprLoop`                                                                                               |
-| Ejecución             | `Exec`, `Run`                                                                    | `ExecExpr`, `RunExpr`                                                                                    |
-| Ejecución con errores | `ExecError`, `RunError`                                                          | `ExecErrorExpr`, `RunErrorExpr`                                                                          |
-| Paso a paso           | `kont.Step`, `Advance`                                                           | `Step`, `Advance`, `StepError`, `AdvanceError`                                                           |
-| Puente                | `Reify` (Cont→Expr), `Reflect` (Expr→Cont)                                       |                                                                                                          |
-| Transporte            | `New` → `(*Endpoint, *Endpoint)`                                                 |                                                                                                          |
-
-## Patrones prácticos
-
-`RunErrorExpr` crea ambos extremos de la sesión. Cambie la solicitud de `42` a `-1` para leer en `thrown` el motivo por el que el servidor la rechaza.
+El servidor responde a `42` y rechaza `-1` mientras el cliente espera la respuesta. Cada iteración construye un nuevo par de roles.
 
 ```go
 type RequestError struct{ Reason string }
 
-client := sess.ExprSendThen(42, sess.ExprRecvBind(sess.ExprCloseDone[string]))
-server := sess.ExprRecvBind(func(n int) kont.Expr[string] {
-	if n < 0 {
-		return kont.ExprThrowError[RequestError, string](RequestError{Reason: "negative request"})
-	}
-	return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
-})
+for _, n := range []int{42, -1} {
+	client := sess.ExprSendThen(n, sess.ExprRecvBind(sess.ExprCloseDone[string]))
+	server := sess.ExprRecvBind(func(n int) kont.Expr[string] {
+		if n < 0 {
+			return kont.ExprThrowError[RequestError, string](RequestError{Reason: "negative request"})
+		}
+		return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
+	})
 
-clientResult, serverResult, thrown := sess.RunErrorExpr[RequestError](client, server)
-if thrown != nil {
-	fmt.Println(thrown.Reason)
-	return
+	a, b, thrown := sess.RunErrorExpr[RequestError](client, server)
+	if thrown != nil {
+		fmt.Println(thrown.Reason)
+		continue
+	}
+	reply, _ := a.GetRight()
+	status, _ := b.GetRight()
+	fmt.Println(reply, status)
 }
-reply, _ := clientResult.GetRight()
-status, _ := serverResult.GetRight()
-fmt.Println(reply, status) // got 42 ok
+// Output:
+// got 42 ok
+// negative request
 ```
 
-Para recibir datos de un socket en un bucle proactor, cree el par con `sess.New()` y pase a `AdvanceError` cualquier suspensión que devuelva `StepError`. Si la recepción devuelve `iox.ErrWouldBlock`, conserve esa suspensión. Vuelva a intentarlo con ella cuando el adaptador haya enviado el valor decodificado desde el otro extremo.
+Si programas los pasos desde un controlador, pasa el rol Expr a `StepError[E]` o usa `sess.Reify(role)` para Cont. Ante un error del tipo esperado sin capturar, `AdvanceError[E]` devuelve un `Left` definitivo. Si la cola impide avanzar, devuelve la misma suspensión para reintentar.
+
+```go
+ep, _ := sess.New()
+_, pending := sess.StepError[string](kont.ExprThrowError[string, int]("boom"))
+result, next, err := sess.AdvanceError[string](ep, pending)
+cause, ok := result.GetLeft()
+fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
+```
+
+## Contrato de uso
+
+Quien llama a la API coordina el acceso a los extremos. El transporte omite las comprobaciones de uso simultáneo y de uso después del cierre.
+
+- **Orden del protocolo.** Go comprueba cada operación de forma local. Empareja las acciones en cada rama. Como los datos y las elecciones viajan por separado, los dos roles pueden terminar aunque discrepen en el orden de las acciones.
+- **Datos.** Para `Recv[T]`, el valor `v` de la cola debe satisfacer la aserción de tipo `v.(T)`. Un `Send[any]` que envía un `[]byte` es compatible con `Recv[[]byte]`, incluso si el slice es nil y conserva su tipo. Una interfaz nil como `any(nil)` carece de tipo dinámico.
+- **Propiedad.** Asigna a cada extremo y a cada suspensión activa un solo propietario a la vez. Para abandonar una operación pendiente, llama a `Discard` una sola vez cuando no haya ningún reintento en curso. Las transferencias ya realizadas se mantienen. [Almacenamiento compartido y delegación](agents/ownership.md)
+- **Cierre.** Deja de usar el extremo después de `Close`. El cierre es local y una recepción pendiente en el otro extremo seguirá esperando. Envía una marca de fin explícita si el receptor la necesita.
+- **Reutilización.** Si usas constructores fusionados de Expr como `ExprSendThen`, [vuelve a construir los roles](step_test.go#L18) en cada ejecución, incluidos los tramos finales compartidos. Las copias de un resultado pendiente de `Reify` comparten una sola invocación.
+
+## API
+
+| Operación | Cont | Expr |
+|---|---|---|
+| Intercambio y cierre | `SendThen`, `RecvBind`, `CloseDone` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone` |
+| Elección | `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
+| Repetición | `Loop` | `ExprLoop` |
+| Errores tipados | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
+| Conversión | `Reify` → Expr | `Reflect` → Cont |
+
+Consulta la [guía de medición](BENCHMARKS.md) para comparar intercambios completos con reintentos individuales en una cola llena.
 
 ## Referencias
 
@@ -221,13 +226,13 @@ Para recibir datos de un socket en un bucle proactor, cree el par con `sess.New(
 
 ## Dependencias
 
-- [code.hybscloud.com/atomix](https://code.hybscloud.com/atomix) — Identificadores de sesión y contadores de cierre atómicos
-- [code.hybscloud.com/kont](https://code.hybscloud.com/kont) — Continuaciones delimitadas y efectos algebraicos
-- [code.hybscloud.com/iox](https://code.hybscloud.com/iox) — Semántica no bloqueante (`ErrWouldBlock`, `Backoff`)
-- [code.hybscloud.com/lfq](https://code.hybscloud.com/lfq) — Colas FIFO sin bloqueo
+- [atomix](https://code.hybscloud.com/atomix) proporciona operaciones atómicas para los identificadores de sesión y los contadores de cierre.
+- [kont](https://code.hybscloud.com/kont) representa las operaciones y sus continuaciones.
+- [iox](https://code.hybscloud.com/iox) proporciona `ErrWouldBlock` y una estrategia de espera adaptativa.
+- [lfq](https://code.hybscloud.com/lfq) proporciona colas sin bloqueos para un solo productor y un solo consumidor.
 
 ## Licencia
 
-MIT — ver [LICENSE](LICENSE).
+[MIT](LICENSE)
 
 ©2026 [Hayabusa Cloud Co., Ltd.](https://code.hybscloud.com)
