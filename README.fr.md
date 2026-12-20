@@ -11,9 +11,9 @@ Protocoles typés entre deux participants en Go.
 
 ## Présentation
 
-Le paquet Go `sess` permet de définir et d’exécuter les deux rôles d’un dialogue à travers des files en mémoire de capacité limitée. Chaque participant joue un *rôle*, un programme qui indique ce qu’il envoie, ce qu’il reçoit ou quelle branche il choisit à chaque étape.
+Le paquet Go `sess` permet de définir et d’exécuter des protocoles entre deux participants. Ceux-ci communiquent en mémoire par des files de capacité limitée. Chaque participant a un *rôle* qui indique ce qu’il doit envoyer, recevoir ou choisir à l’étape suivante. Vous pouvez exécuter les deux rôles ensemble ou laisser une boucle d’événements les faire avancer une opération à la fois.
 
-Prenons un client qui envoie un entier et un serveur qui le reçoit. `SendThen` décrit le traitement qui suit l’envoi. `RecvBind` transmet la valeur reçue à une fonction qui construit la suite du rôle du serveur. `Run` relie les deux rôles et renvoie leurs résultats respectifs.
+Dans cet exemple, le client utilise `SendThen` pour envoyer `42` puis fermer son extrémité de la session. Côté serveur, `RecvBind` transmet l’entier reçu à une fonction qui construit la suite du rôle. `Run` relie les deux rôles et renvoie le résultat de chacun.
 
 ```go
 client := sess.SendThen(42, sess.CloseDone("ok"))
@@ -24,9 +24,9 @@ a, b := sess.Run(client, server)
 fmt.Println(a, b) // ok got 42
 ```
 
-La valeur `"ok"` est le résultat local du client. La réussite de l’envoi signifie que `42` est entré dans la file. Pour confirmer la fin du traitement, [le serveur peut répondre](example_test.go#L16) dès qu’il a fini d’utiliser les données.
+L’envoi réussit dès que `42` entre dans la file. Une fois les deux rôles terminés, `Run` renvoie les deux résultats locaux, `"ok"` et `"got 42"`. Si le client a besoin d’une confirmation, [prévoyez une réponse du serveur dès qu’il a fini d’utiliser les données](example_test.go#L16).
 
-La boucle d’événements de l’application peut aussi exécuter ce même rôle. Quand une file vide ou pleine empêche une opération de progresser, une *suspension* conserve l’opération en attente et la suite du rôle. Le pilote peut donner la main à l’autre participant, puis réessayer l’opération sans répéter les envois précédents.
+Lors de l’[exécution pas à pas](#exécution-pas-à-pas), la file peut être vide au moment de recevoir ou pleine au moment d’envoyer. Une *suspension* conserve l’opération en attente et la suite du rôle. Donnez la main à l’autre participant, puis réessayez l’opération sans répéter les envois précédents.
 
 ## Installation
 
@@ -40,7 +40,7 @@ Les exemples utilisent `fmt`, `code.hybscloud.com/sess`, [kont](https://code.hyb
 
 ## Modèle d’exécution
 
-Chaque opération de session est un effet algébrique de `kont`. Le rôle demande une action et le moteur d’exécution lui fournit la réponse. **Cont** (`kont.Eff[A]`) décrit la suite du calcul à l’aide de fonctions Go. **Expr** (`kont.Expr[A]`) la conserve dans des cadres de continuation explicites. Les deux récepteurs ci-dessous ferment leur extrémité de la session et renvoient l’entier reçu.
+Le rôle demande une opération, puis le moteur d’exécution l’effectue et lui en fournit le résultat. Dans `kont`, chaque demande est un *effet algébrique*. **Cont** (`kont.Eff[A]`) décrit la suite du calcul à l’aide de fonctions Go. **Expr** (`kont.Expr[A]`) la représente par des cadres de continuation explicites. Les deux récepteurs ci-dessous ferment leur extrémité de la session et renvoient l’entier reçu.
 
 ```go
 contReceiver := sess.RecvBind(sess.CloseDone[int])
@@ -57,11 +57,11 @@ fmt.Println(a, b) // 42 42
 | Exécuter un rôle sur une extrémité existante | `sess.Exec` | `sess.ExecExpr` |
 | Laisser le pilote planifier chaque opération | `kont.Step` → `sess.Advance` | `sess.Step` → `sess.Advance` |
 
-Quand aucun des deux rôles ne peut avancer, le moteur qui les exécute ensemble attend avant de réessayer. Les fonctions de rappel doivent rendre la main pour que l’autre rôle puisse s’exécuter. Un rôle exécuté seul peut devoir attendre son pair. Veillez à ce que ce dernier puisse progresser indépendamment.
+Lorsque les deux rôles s’exécutent ensemble, le moteur leur donne la main à tour de rôle et attend avant de réessayer si aucun ne peut avancer. Les fonctions de rappel doivent rendre la main rapidement pour que l’autre rôle puisse s’exécuter. Un rôle exécuté seul peut devoir attendre son pair. Veillez à ce que ce dernier puisse progresser indépendamment.
 
 ### Exécution pas à pas
 
-`sess.New` crée deux extrémités reliées entre elles. Ici, `sess.Step` s’arrête sur une réception. `Advance` tente une seule réception et rend immédiatement la main puisque la file est vide. Après l’envoi par le pair, le pilote réessaie avec la même suspension.
+`sess.New` crée deux extrémités reliées entre elles. Ici, `sess.Step` s’arrête juste avant une réception. Au premier appel, `Advance` trouve la file vide et rend aussitôt la main. Une fois que l’émetteur a placé `42` dans la file, le récepteur réessaie avec la même suspension.
 
 ```go
 sender, receiver := sess.New()
@@ -74,11 +74,11 @@ value, next, err := sess.Advance(receiver, pending)
 fmt.Println(value, next == nil, err) // 42 true <nil>
 ```
 
-**Utilisez le résultat lorsque la suspension renvoyée vaut nil.** En cas de succès, `Advance` consomme la suspension précédente et peut en renvoyer une nouvelle. Si l’appel renvoie `iox.ErrWouldBlock`, conservez la suspension initiale. Le transport de session ne renvoie jamais `iox.ErrMore`.
+Le premier appel renvoie `iox.ErrWouldBlock`, donc `pending` désigne toujours `h`. En cas de succès, `Advance` consomme la suspension initiale. Si l’appel en renvoie une nouvelle, utilisez-la à l’étape suivante. **Si la suspension renvoyée vaut nil, le résultat est définitif.** Le transport de session ne renvoie jamais `iox.ErrMore`.
 
 ### Contre-pression
 
-Dans chaque sens, deux files indépendantes disposent chacune de quatre places. L’une transporte les données, l’autre les choix de branche. Chacune préserve son propre ordre. L’opération qui libère une place dépend de la file qui s’est remplie.
+Chaque sens de communication dispose de deux files indépendantes de quatre places chacune. L’une contient les données, l’autre les choix de branche. Chaque file préserve son propre ordre. Retirer un élément ne libère une place que dans la file concernée.
 
 | Opération en attente | Motif de l’attente | Action du pair qui permet de réessayer |
 |---|---|---|
@@ -87,7 +87,7 @@ Dans chaque sens, deux files indépendantes disposent chacune de quatre places. 
 | `SelectL` ou `SelectR` | File de choix pleine | `Offer` |
 | `Offer` | File de choix vide | `SelectL` ou `SelectR` |
 
-Dans l’[exemple à cinq éléments](example_test.go#L33), l’émetteur choisit la branche de gauche avant d’envoyer chaque entier. Après quatre éléments, les deux files sont pleines. Quand le pair exécute `Offer`, le cinquième choix peut entrer dans la file. L’entier doit encore attendre un `Recv`.
+Dans l’[exemple à cinq éléments](example_test.go#L33), l’émetteur choisit la branche de gauche avant d’envoyer chaque entier. Les quatre premiers éléments remplissent les deux files. Le récepteur libère une place pour le cinquième choix en exécutant `Offer`. Pour envoyer le cinquième entier, il faut encore attendre que le récepteur exécute `Recv`.
 
 Pour les données lues sur une socket, laissez l’adaptateur envoyer la valeur décodée depuis l’autre extrémité de la session avant de retenter la réception. Le pilote peut utiliser [takt](https://code.hybscloud.com/takt) pour acheminer les notifications de fin des opérations du backend, [tempo](https://code.hybscloud.com/tempo) pour suivre l’historique des événements et [cove](https://code.hybscloud.com/cove) pour [vérifier les autorisations avant chaque tentative](agents/advance.md).
 
@@ -95,7 +95,7 @@ Pour les données lues sur une socket, laissez l’adaptateur envoyer la valeur 
 
 ### Branchements
 
-Utilisez `RecvBind` pour prendre une décision locale à partir d’une valeur reçue. Pour indiquer au pair quelle branche suivre, sélectionnez une étiquette. Ici, la branche de gauche transmet un entier et celle de droite se termine immédiatement.
+Un rôle peut utiliser `RecvBind` pour prendre une décision locale à partir d’une valeur reçue. Lorsque les deux rôles doivent suivre la même branche, l’un choisit une étiquette et l’autre la reçoit avec `OfferBranch`. Ici, la branche de gauche transmet un entier et celle de droite se termine immédiatement.
 
 ```go
 client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
@@ -113,7 +113,7 @@ fmt.Println(a, b) // left left 1
 
 ### Protocoles récursifs
 
-`Loop` poursuit la boucle avec l’état contenu dans `kont.Left` et la termine avec le résultat contenu dans `kont.Right`. Les deux rôles conviennent ici d’échanger trois entiers. Si le nombre d’éléments varie, [choisissez une branche avant chaque élément et l’autre pour terminer](rec_test.go#L15).
+`Loop` commence l’itération suivante avec l’état contenu dans `kont.Left` ou termine la boucle avec le résultat contenu dans `kont.Right`. Ici, les deux rôles prévoient d’échanger exactement trois entiers. Si le nombre d’éléments varie, [choisissez une branche avant chaque élément et l’autre pour terminer](rec_test.go#L15).
 
 ```go
 counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
@@ -138,7 +138,7 @@ fmt.Println(status, values) // done [0 1 2]
 
 ### Délégation
 
-Pour céder une extrémité d’une autre session, envoyez son `*sess.Endpoint`. Si l’envoi est bloqué, l’émetteur en reste propriétaire. Une fois le pointeur dans la file, l’extrémité est en transit jusqu’à ce que le destinataire retire le pointeur de la file. Le nouveau propriétaire peut alors communiquer avec le pair d’origine.
+Pour céder une extrémité de session, envoyez son `*sess.Endpoint` par une autre session. Si l’envoi ne peut pas aboutir immédiatement, l’émetteur reste propriétaire de l’extrémité. Celle-ci est en transit dès que le pointeur entre dans la file. Le destinataire en devient propriétaire en retirant le pointeur de la file et peut alors communiquer avec le pair d’origine.
 
 ```go
 endpoint, peer := sess.New()
@@ -151,11 +151,15 @@ message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
 fmt.Println(message) // hello
 ```
 
+Dans l’[exemple de validation avant impression](approval_example_test.go), chaque version du document a sa propre session. L’éditeur envoie une extrémité à l’imprimante avec le texte et conserve l’autre pour communiquer sa décision et recevoir la confirmation.
+
+Une nouvelle version ne remplace la précédente qu’à son entrée dans la file de l’imprimante. L’éditeur peut changer de relecteur entre deux tours. Dès que l’éditeur met en file sa décision d’imprimer ou de retirer le document, celle-ci est définitive. Dans les deux cas, il récupère la confirmation de cette version, même si [une version plus récente est traitée en premier](approval_test.go#L101).
+
 ### Gestion des erreurs
 
-`RunError` et `RunErrorExpr` s’arrêtent au premier `Throw` non intercepté du type attendu. **Vérifiez d’abord `thrown`.** Si le pointeur est différent de nil, `*thrown` contient la cause de l’arrêt et le résultat de l’autre rôle peut encore être en attente. Si le pointeur vaut nil, les deux résultats locaux sont définitifs.
+`RunError` et `RunErrorExpr` s’arrêtent au premier `Throw` non intercepté du type attendu. **Vérifiez d’abord `thrown`.** Si le pointeur vaut nil, les deux résultats locaux sont définitifs. Sinon, `*thrown` contient la cause de l’arrêt et le résultat de l’autre rôle peut encore être en attente.
 
-Le serveur répond à `42` et rejette `-1` alors que le client attend une réponse. Chaque itération construit une nouvelle paire de rôles.
+Chaque itération crée une nouvelle paire de rôles. Le serveur répond à `42`. S’il reçoit `-1`, il lève une erreur pendant que le client attend la réponse.
 
 ```go
 type RequestError struct{ Reason string }
@@ -183,7 +187,7 @@ for _, n := range []int{42, -1} {
 // negative request
 ```
 
-Dans un pilote, passez le rôle Expr à `StepError[E]` ou utilisez `sess.Reify(role)` pour Cont. En cas d’erreur non interceptée du type attendu, `AdvanceError[E]` renvoie un résultat définitif `Left`. Si la file empêche l’opération d’avancer, l’appel renvoie la même suspension pour la prochaine tentative.
+Pour gérer les erreurs pas à pas, passez un rôle Expr à `StepError[E]`. Pour un rôle Cont, effectuez d’abord la conversion avec `sess.Reify(role)`. En cas d’erreur non interceptée du type attendu, `AdvanceError[E]` renvoie un résultat définitif `Left`. Si la file empêche l’opération d’avancer, l’appel renvoie la même suspension pour la prochaine tentative.
 
 ```go
 ep, _ := sess.New()
@@ -197,7 +201,7 @@ fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
 
 Le code appelant coordonne l’accès aux extrémités. Le transport ne vérifie ni l’accès simultané à une extrémité ni son utilisation après fermeture.
 
-- **Ordre des opérations.** Go vérifie chaque opération localement. Faites correspondre les actions des deux rôles dans chaque branche. Les données et les choix circulent séparément, si bien que les deux rôles peuvent se terminer même si l’ordre de leurs actions diverge.
+- **Ordre des opérations.** Go vérifie les types de chaque opération séparément. Dans chaque branche, faites correspondre à chaque envoi une réception et à chaque choix l’opération qui le reçoit. Les données et les choix circulent dans des files distinctes, si bien que les deux rôles peuvent se terminer même si l’ordre de leurs actions diverge.
 - **Données.** Pour `Recv[T]`, l’assertion de type `v.(T)` doit réussir sur la valeur `v` de la file. Un `Send[any]` qui transporte un `[]byte` est compatible avec `Recv[[]byte]`, même si cette tranche typée vaut nil. Une interface nil telle que `any(nil)` n’a pas de type dynamique.
 - **Propriété.** N’attribuez qu’un propriétaire à la fois à chaque extrémité et à chaque suspension active. Pour abandonner une opération en attente, appelez `Discard` une seule fois, sans autre tentative en cours. Les transferts déjà réalisés restent acquis. [Mémoire partagée et délégation](agents/ownership.md)
 - **Fermeture.** Cessez d’utiliser une extrémité après `Close`. La fermeture est locale et le pair qui attend un message continue d’attendre. Si le pair doit connaître la fin des données, envoyez un marqueur explicite.
@@ -226,7 +230,7 @@ Consultez le [guide des mesures de performance](BENCHMARKS.md) pour comparer un 
 
 ## Dépendances
 
-- [atomix](https://code.hybscloud.com/atomix) fournit les opérations atomiques sur les identifiants de session et les compteurs de fermeture.
+- [atomix](https://code.hybscloud.com/atomix) fournit les compteurs atomiques qui servent à numéroter les sessions et à compter les fermetures.
 - [kont](https://code.hybscloud.com/kont) représente les opérations et leurs continuations.
 - [iox](https://code.hybscloud.com/iox) fournit `ErrWouldBlock` et un mécanisme d’attente adaptative.
 - [lfq](https://code.hybscloud.com/lfq) fournit des files sans verrou à un seul producteur et un seul consommateur.

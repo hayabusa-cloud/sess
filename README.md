@@ -11,9 +11,9 @@ Typed two-party protocols in Go.
 
 ## Overview
 
-Package sess is a Go library for describing and running both sides of a conversation over bounded in-memory queues. Each side has a *role*, a program that specifies what that peer sends, receives or chooses next.
+Package sess is a Go library for defining and running two-party protocols over bounded in-memory queues. Each participant has a *role* that describes what to send, receive, or choose next. You can run both roles together or let an event loop advance them one operation at a time.
 
-Consider a client that sends an integer and a server that receives it. `SendThen` describes what follows the send. `RecvBind` passes the received value to a function that builds the rest of the server’s role. `Run` connects the roles and returns both local results.
+In this example, the client uses `SendThen` to send `42` and then close its end of the session. On the server, `RecvBind` passes the integer to a function that builds the rest of the role. `Run` connects the roles and returns a result from each.
 
 ```go
 client := sess.SendThen(42, sess.CloseDone("ok"))
@@ -24,9 +24,9 @@ a, b := sess.Run(client, server)
 fmt.Println(a, b) // ok got 42
 ```
 
-The client’s `"ok"` is its own return value. A successful send means that `42` entered the queue. To confirm processing, [have the server reply](example_test.go#L16) after its last use of the data.
+The send succeeds as soon as `42` enters the queue. `Run` returns the two local results, `"ok"` and `"got 42"`, once both roles finish. If the client needs to know when the server has finished using the data, [have the server send a reply](example_test.go#L16).
 
-An application’s event loop can also drive the same role one operation at a time. If a queue is empty or full, a *suspension* holds the pending operation and the rest of the role. The driver can give the peer a turn and retry without repeating earlier sends.
+When you [step through a role](#stepping), you may need to wait for data or for space in a queue. A *suspension* holds the pending operation and the rest of the role. The event loop can give the peer a turn, then retry the operation without repeating earlier sends.
 
 ## Installation
 
@@ -40,7 +40,7 @@ The examples use `fmt`, `code.hybscloud.com/sess`, [kont](https://code.hybscloud
 
 ## Execution model
 
-Each session operation is an algebraic effect in `kont`. The role requests an action and the runner supplies its reply. **Cont** (`kont.Eff[A]`) uses Go functions to describe what comes next. **Expr** (`kont.Expr[A]`) stores that work in explicit frames. Both receivers below close their local endpoint and return the integer.
+A role requests an operation. The runner carries it out and supplies the result. In `kont`, each request is an *algebraic effect*. **Cont** (`kont.Eff[A]`) uses Go functions to describe what happens next. **Expr** (`kont.Expr[A]`) represents the same work as explicit frames. Both receivers below close their end of the session and return the integer they received.
 
 ```go
 contReceiver := sess.RecvBind(sess.CloseDone[int])
@@ -57,11 +57,11 @@ fmt.Println(a, b) // 42 42
 | Run one role on an existing endpoint | `sess.Exec` | `sess.ExecExpr` |
 | Let a driver schedule individual operations | `kont.Step` → `sess.Advance` | `sess.Step` → `sess.Advance` |
 
-The paired runners back off when neither role advances. Let callbacks return so the other role gets a turn. A single-endpoint runner can wait for its peer, so arrange for that peer to run independently.
+The paired runners give each role a turn and back off when neither can advance. Let callbacks return promptly so the other role can run. A single-endpoint runner may wait for its peer, so make sure the peer can run independently.
 
 ### Stepping
 
-`sess.New` creates two connected endpoints. Here `sess.Step` stops at a receive. `Advance` tries it once and returns immediately because the queue is empty. After the peer sends, the driver retries with the same suspension.
+`sess.New` creates a pair of connected endpoints. Here `sess.Step` pauses just before a receive. The first call to `Advance` finds the queue empty and returns immediately. Once the sender queues `42`, the receiver retries with the same suspension.
 
 ```go
 sender, receiver := sess.New()
@@ -74,11 +74,11 @@ value, next, err := sess.Advance(receiver, pending)
 fmt.Println(value, next == nil, err) // 42 true <nil>
 ```
 
-**Use the result when the returned suspension is nil.** A successful `Advance` consumes the old suspension and may return a new one. On `iox.ErrWouldBlock`, keep the original suspension. The session transport never returns `iox.ErrMore`.
+The first call returns `iox.ErrWouldBlock`, so `pending` is still `h`. A successful `Advance` consumes the old suspension. If it returns a new one, use it for the next step. **A nil suspension means the result is final.** The session transport never returns `iox.ErrMore`.
 
 ### Backpressure
 
-Each direction has two independent four-slot queues. One carries payloads and the other carries branch choices. Each preserves its own order. The operation that frees space depends on which queue filled up.
+Each direction has two independent queues with four slots each. One carries payloads and the other carries branch choices. Each preserves its own order. Reading from one queue frees space only in that queue.
 
 | Pending operation | Why it waits | Peer action that allows a retry |
 |---|---|---|
@@ -87,7 +87,7 @@ Each direction has two independent four-slot queues. One carries payloads and th
 | `SelectL` or `SelectR` | Choice queue full | `Offer` |
 | `Offer` | Choice queue empty | `SelectL` or `SelectR` |
 
-In the [five-item example](example_test.go#L33), each item starts with a left choice followed by an integer. After four items, both queues are full. The peer’s `Offer` lets the fifth choice through. The integer still has to wait for a `Recv`.
+In the [five-item example](example_test.go#L33), the sender chooses the left branch before sending each integer. Four items fill both queues. The receiver’s `Offer` makes room for the fifth choice. The fifth integer still has to wait for a `Recv`.
 
 For socket input, let the adapter send the decoded value through the peer endpoint before retrying the receive. A driver can use [takt](https://code.hybscloud.com/takt) to route backend completions, [tempo](https://code.hybscloud.com/tempo) to track event history and [cove](https://code.hybscloud.com/cove) to [check permission before each attempt](agents/advance.md).
 
@@ -95,7 +95,7 @@ For socket input, let the adapter send the decoded value through the peer endpoi
 
 ### Branching
 
-Use `RecvBind` to decide locally from a received value. To tell the peer which branch to follow, select a label. Here the left branch carries an integer and the right branch ends immediately.
+A role can use `RecvBind` to make a local decision based on a value it receives. When both roles need to follow the same branch, one selects a label and the other receives it with `OfferBranch`. Here the left branch carries an integer and the right branch ends immediately.
 
 ```go
 client := sess.SelectLThen(sess.SendThen(1, sess.CloseDone("left")))
@@ -113,7 +113,7 @@ fmt.Println(a, b) // left left 1
 
 ### Recursive protocols
 
-`Loop` continues with the state in `kont.Left` and finishes with the result in `kont.Right`. These roles agree on three integers. For a variable number of items, [send a choice before each item and another to finish](rec_test.go#L15).
+`Loop` starts the next iteration with the state in `kont.Left` or finishes with the result in `kont.Right`. Here the roles agree in advance to exchange three integers. If the count can vary, [select one branch before each item and the other to finish](rec_test.go#L15).
 
 ```go
 counter := sess.Loop(0, func(i int) kont.Eff[kont.Either[int, string]] {
@@ -138,7 +138,7 @@ fmt.Println(status, values) // done [0 1 2]
 
 ### Delegation
 
-To hand off one end of another session, send its `*sess.Endpoint`. A blocked send leaves it with the sender. Successful enqueue puts it in transit until the receiver dequeues it. The new owner can then talk to the original peer.
+To hand off one end of a session, send its `*sess.Endpoint` over a separate session. If the send would block, the sender retains ownership. Once the pointer enters the queue, the endpoint is in transit. The receiver takes ownership on dequeue and can then talk to the original peer.
 
 ```go
 endpoint, peer := sess.New()
@@ -151,11 +151,15 @@ message := sess.Exec(peer, sess.RecvBind(sess.CloseDone[string]))
 fmt.Println(message) // hello
 ```
 
+In the [print approval example](approval_example_test.go), each draft has a private session. The editor sends one endpoint to the printer with the text and keeps the other for the decision and receipt.
+
+A draft becomes current only when it enters the printer’s inbox. The editor can change reviewers between turns. Once the editor queues a decision to print or withdraw, that decision is final. In either case, the editor collects the draft’s receipt, even if [a newer draft finishes first](approval_test.go#L101).
+
 ### Error handling
 
-`RunError` and `RunErrorExpr` stop at the first matching uncaught `Throw`. **Check `thrown` first.** If it is non-nil, `*thrown` is the cause and the other role’s result may still be unresolved. If it is nil, both local results are final.
+`RunError` and `RunErrorExpr` stop at the first matching uncaught `Throw`. **Check `thrown` first.** If it is nil, both local results are final. Otherwise, `*thrown` holds the cause and the other role’s result may still be pending.
 
-The server replies to `42` and rejects `-1` while the client is waiting for a reply. Each iteration builds a fresh pair of roles.
+Each iteration creates a fresh pair of roles. The server replies to `42`. For `-1`, it throws an error while the client is waiting for a reply.
 
 ```go
 type RequestError struct{ Reason string }
@@ -183,7 +187,7 @@ for _, n := range []int{42, -1} {
 // negative request
 ```
 
-For a driver, use `StepError[E]` with an Expr role or pass `sess.Reify(role)` for Cont. `AdvanceError[E]` returns a matching uncaught throw as a final `Left`. A blocked queue operation still returns the same suspension for retry.
+To handle errors one step at a time, pass an Expr role to `StepError[E]`. For a Cont role, convert it first with `sess.Reify(role)`. `AdvanceError[E]` returns a final `Left` for a matching uncaught throw. If the queue operation would block, it returns the same suspension for retry.
 
 ```go
 ep, _ := sess.New()
@@ -197,7 +201,7 @@ fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
 
 The caller coordinates access to endpoints. The transport omits checks for concurrent use and use after close.
 
-- **Protocol order.** Go checks each operation locally. Pair the actions on every branch. Because payloads and choices travel separately, both roles can finish even if they disagree on the order of those actions.
+- **Protocol order.** Go type-checks each operation locally. Match each send with a receive and each selection with an offer on every branch. Payloads and choices travel in separate queues, so both roles can finish even if they disagree on the order of those actions.
 - **Payloads.** For `Recv[T]`, the queued value `v` must satisfy `v.(T)`. A `Send[any]` carrying a `[]byte` works with `Recv[[]byte]`, even for a typed nil slice. A nil interface such as `any(nil)` has no dynamic type.
 - **Ownership.** Give each endpoint and live suspension one owner at a time. To abandon a pending operation, call `Discard` once, with no retry in progress. Earlier transfers remain in effect. [Shared storage and delegation](agents/ownership.md)
 - **Close.** Retire an endpoint after `Close`. Closing is local and leaves a peer’s pending receive waiting. Send an explicit end marker if the peer needs one.
@@ -226,7 +230,7 @@ See the [benchmark guide](BENCHMARKS.md) to compare complete exchanges with indi
 
 ## Dependencies
 
-- [atomix](https://code.hybscloud.com/atomix) supplies atomic session identifiers and close counters.
+- [atomix](https://code.hybscloud.com/atomix) provides atomic counters for session numbers and close operations.
 - [kont](https://code.hybscloud.com/kont) represents operations and their continuations.
 - [iox](https://code.hybscloud.com/iox) provides `ErrWouldBlock` and adaptive backoff.
 - [lfq](https://code.hybscloud.com/lfq) provides lock-free single-producer, single-consumer queues.
