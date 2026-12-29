@@ -6,6 +6,7 @@ package sess_test
 
 import (
 	"fmt"
+	"runtime"
 	"testing"
 
 	"code.hybscloud.com/iox"
@@ -684,6 +685,43 @@ func TestExecErrorSingleEndpoint(t *testing.T) {
 	rv, _ := result.GetRight()
 	if rv != "ok" {
 		t.Fatalf("got %q, want %q", rv, "ok")
+	}
+}
+
+func TestExecErrorExprCatchAnswer(t *testing.T) {
+	for _, branch := range []string{"body", "recovery"} {
+		t.Run(branch, func(t *testing.T) {
+			role := func(answer kont.Resumed) kont.Eff[int] {
+				stop := kont.Suspend(func(func(int) kont.Resumed) kont.Resumed { return answer })
+				inner := kont.Then(stop, kont.Pure(99))
+				body := inner
+				if branch == "recovery" {
+					body = kont.ThrowError[string, int]("fail")
+				}
+				caught := kont.CatchError(body, func(string) kont.Eff[int] { return inner })
+				return kont.Bind(caught, func(v int) kont.Eff[int] {
+					return sess.SendThen(v, kont.Pure(42))
+				})
+			}
+
+			sender, peer := sess.New()
+			m := role(kont.Right[string](41))
+			if got := sess.ExecErrorExpr[string](sender, sess.Reify(m)); got != kont.Right[string](42) {
+				t.Fatalf("role returned %v, want Right(42)", got)
+			}
+			if got := advanceOne(t, peer, kont.ExprPerform(sess.Recv[int]{})); got != 41 {
+				t.Fatalf("received %d, want 41", got)
+			}
+			requireEmptyPayloadQueue(t, peer)
+
+			defer func() {
+				got := recover()
+				if _, ok := got.(*runtime.TypeAssertionError); !ok {
+					t.Errorf("raw int panic = %v, want a type assertion error", got)
+				}
+			}()
+			sess.ExecErrorExpr[string](sender, sess.Reify(role(41)))
+		})
 	}
 }
 
