@@ -687,6 +687,21 @@ func TestExecErrorSingleEndpoint(t *testing.T) {
 	}
 }
 
+func TestExecErrorExprReifiedLocalAnswer(t *testing.T) {
+	sender, receiver := sess.New()
+	stop := kont.Suspend(func(func(int) kont.Resumed) kont.Resumed { return 41 })
+	next := sess.SendThen(8, kont.Pure(42))
+	role := sess.SendThen(7, kont.Then(stop, next))
+
+	if got := sess.ExecErrorExpr[string](sender, sess.Reify(role)); got != kont.Right[string](41) {
+		t.Fatalf("ExecErrorExpr = %v, want Right(41)", got)
+	}
+	if got := advanceOne(t, receiver, kont.ExprPerform(sess.Recv[int]{})); got != 7 {
+		t.Fatalf("received %d, want 7", got)
+	}
+	requireEmptyPayloadQueue(t, receiver)
+}
+
 func TestExecErrorExprSingleEndpoint(t *testing.T) {
 	skipRace(t)
 	// execErrorExpr on a single endpoint

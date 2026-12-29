@@ -95,8 +95,8 @@ func (h sessionErrorHandler[E]) Dispatch(op kont.Operation) (kont.Resumed, bool)
 // A normal return produces Right. A matching [kont.Throw] produces Left.
 // As in [kont.RunError], a [kont.Shift] or [kont.Suspend] callback that
 // skips its continuation supplies a final [kont.Either] or nil for Right
-// of the zero value of R. Any other answer panics. If m returns R directly,
-// pass Reflect(Reify(m)) to ExecError.
+// of the zero value of R. Any other answer panics. For a callback that
+// returns the role's local value R directly, see [ExecErrorExpr].
 //
 // Matching error operations share one [kont.ErrorContext] per run.
 // A custom DispatchError may finish with (answer, false), where answer is
@@ -123,6 +123,10 @@ func ExecError[E, R any](ep *Endpoint, protocol kont.Eff[R]) kont.Either[E, R] {
 }
 
 // ExecErrorExpr is the [kont.Expr] form of [ExecError].
+//
+// If a [kont.Shift] or [kont.Suspend] callback skips its continuation and
+// returns R directly, use ExecErrorExpr[E](ep, Reify(role)). Apply [Reify]
+// to the complete role on each run so the callback can skip later operations.
 func ExecErrorExpr[E, R any](ep *Endpoint, protocol kont.Expr[R]) kont.Either[E, R] {
 	if isReturnFrame(protocol.Frame) {
 		return kont.Right[E](protocol.Value)
