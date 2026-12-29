@@ -157,7 +157,7 @@ Un borrador solo sustituye al anterior cuando entra en la cola de la impresora. 
 
 ### Gestión de errores
 
-`RunError` y `RunErrorExpr` se detienen ante el primer `Throw` del tipo esperado que quede sin capturar. **Comprueba primero `thrown`.** Si el puntero es nil, ambos resultados locales son definitivos. En caso contrario, `*thrown` contiene la causa y el resultado del otro rol puede seguir pendiente.
+`RunError` y `RunErrorExpr` se detienen cuando uno de los roles termina con `Left`. Este resultado puede proceder de un `Throw` del tipo esperado que quede sin capturar o de una operación de error personalizada. **Comprueba primero `thrown`.** Si el puntero es nil, ambos roles terminaron con éxito. En caso contrario, `*thrown` contiene la causa y el resultado del otro rol puede seguir pendiente.
 
 Cada iteración crea un nuevo par de roles. El servidor responde a `42`. Si recibe `-1`, lanza un error mientras el cliente espera la respuesta.
 
@@ -214,7 +214,7 @@ Quien llama a la API coordina el acceso a los extremos. El transporte omite las 
 | Intercambio y cierre | `SendThen`, `RecvBind`, `CloseDone` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone` |
 | Elección | `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
 | Repetición | `Loop` | `ExprLoop` |
-| Errores tipados | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
+| [Errores tipados](agents/roles.md#handle-typed-errors) | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
 | Conversión | `Reify` → Expr | `Reflect` → Cont |
 
 Consulta la [guía de medición](BENCHMARKS.md) para comparar intercambios completos con reintentos individuales en una cola llena.

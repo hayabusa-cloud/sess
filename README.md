@@ -157,7 +157,7 @@ A draft becomes current only when it enters the printer’s inbox. The editor ca
 
 ### Error handling
 
-`RunError` and `RunErrorExpr` stop at the first matching uncaught `Throw`. **Check `thrown` first.** If it is nil, both local results are final. Otherwise, `*thrown` holds the cause and the other role’s result may still be pending.
+`RunError` and `RunErrorExpr` stop when either role finishes with `Left`. A matching uncaught `Throw` or a custom error operation can produce that result. **Check `thrown` first.** If it is nil, both roles succeeded. Otherwise, `*thrown` holds the cause and the other role’s result may still be pending.
 
 Each iteration creates a fresh pair of roles. The server replies to `42`. For `-1`, it throws an error while the client is waiting for a reply.
 
@@ -214,7 +214,7 @@ The caller coordinates access to endpoints. The transport omits checks for concu
 | Exchange | `SendThen`, `RecvBind`, `CloseDone` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone` |
 | Choice | `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
 | Repetition | `Loop` | `ExprLoop` |
-| Typed errors | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
+| [Typed errors](agents/roles.md#handle-typed-errors) | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
 | Conversion | `Reify` → Expr | `Reflect` → Cont |
 
 See the [benchmark guide](BENCHMARKS.md) to compare complete exchanges with individual retries on a full queue.

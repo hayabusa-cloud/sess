@@ -157,7 +157,7 @@ fmt.Println(message) // hello
 
 ### エラー処理
 
-`RunError` と `RunErrorExpr` は、指定した型に一致する未捕捉の `Throw` を最初に処理した時点で停止します。**まず `thrown` を確認してください。** nil なら双方の結果が確定しています。nil 以外なら `*thrown` が中止の原因で、もう一方の結果はまだ確定していない場合があります。
+`RunError` と `RunErrorExpr` は、どちらかのロールが `Left` で終了した時点で停止します。指定した型に一致する未捕捉の `Throw` のほか、独自のエラー操作も `Left` を返せます。**まず `thrown` を確認してください。** nil なら両方のロールが正常に終了しています。nil 以外なら `*thrown` が中止の原因で、もう一方の結果はまだ確定していない場合があります。
 
 反復のたびに二つのロールを新しく組み立てます。サーバーは `42` を受け取ると応答を返します。`-1` を受け取ると、クライアントが応答を待っている間にエラーを送出します。
 
@@ -214,7 +214,7 @@ fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
 | 送受信と終了 | `SendThen`, `RecvBind`, `CloseDone` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone` |
 | 分岐 | `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
 | 反復 | `Loop` | `ExprLoop` |
-| 型付きエラー | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
+| [型付きエラー](agents/roles.md#handle-typed-errors) | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
 | 変換 | `Reify` → Expr | `Reflect` → Cont |
 
 一連のやり取り全体と、満杯のキューでの一回の再試行を比較するには、[ベンチマークガイド](BENCHMARKS.md)を参照してください。

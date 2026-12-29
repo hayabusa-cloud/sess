@@ -190,6 +190,27 @@ func TestExprLoopPureStep(t *testing.T) {
 	}
 }
 
+func TestExprLoopPointerReturn(t *testing.T) {
+	type choice = kont.Either[int, int]
+	steps := 0
+	loop := sess.ExprLoop(0, func(i int) kont.Expr[choice] {
+		steps++
+		value := kont.Left[int, int](i + 1)
+		if i == 2 {
+			value = kont.Right[int](42)
+		}
+		return kont.Expr[choice]{Value: value, Frame: &kont.ReturnFrame{}}
+	})
+	if steps != 3 {
+		t.Fatalf("performed %d immediate steps, want 3", steps)
+	}
+	for range 2 {
+		if got := kont.RunPure(loop); got != 42 || steps != 3 {
+			t.Fatalf("got %d after %d steps, want 42 after 3", got, steps)
+		}
+	}
+}
+
 func TestExprLoopPreservesStepInput(t *testing.T) {
 	type choice = kont.Either[int, int]
 	frame := &kont.MapFrame[any, any]{

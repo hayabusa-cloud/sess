@@ -10,6 +10,8 @@ The paired workloads build the programs and create their endpoints inside each i
 
 `BenchmarkExprRecvLoopStructResult` receives the batch size, reads that many integer messages in a loop, and returns a 32-byte summary.
 
+`BenchmarkExecError` runs a prebuilt send with `ExecError` and drains it with `ExecExpr` on the same pair each iteration. `BenchmarkErrorPath` builds both roles, catches a throw and checks that both peers return the recovered value.
+
 `BenchmarkSendRetry` measures one refused `Advance` on a full queue. Each iteration retries the same pending pointer send. `BenchmarkSendRetryBytes` and `BenchmarkSendRetryValue32` repeat it with a nonempty byte slice and a 32-byte value. `BenchmarkSendRetryBytesPreboxed` constructs `Send[any]` before timing so retries reuse the boxed slice. `BenchmarkChannelSendRetry` is the corresponding pointer send on a full buffered Go channel.
 
 `BenchmarkSendDelivery` steps fresh suspensions on an existing endpoint pair. Its pointer, byte-slice and 32-byte cases reuse their expressions. The `FreshBytes/Typed` and `FreshBytes/Preboxed` cases also time constructing each send from a concrete slice. Both deliver to `Recv[[]byte]`.

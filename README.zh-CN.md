@@ -157,7 +157,7 @@ fmt.Println(message) // hello
 
 ### 错误处理
 
-`RunError` 和 `RunErrorExpr` 遇到第一个类型匹配且未被捕获的 `Throw` 时就会停止。**先检查 `thrown`。** 如果它为 nil，双方的本地结果都已确定。否则，`*thrown` 是中止原因，另一方的结果可能尚未确定。
+任一方以 `Left` 结束时，`RunError` 和 `RunErrorExpr` 就会停止。类型匹配且未被捕获的 `Throw` 和自定义错误操作都可能产生这一结果。**先检查 `thrown`。** 如果它为 nil，双方都已成功结束。否则，`*thrown` 是中止原因，另一方的结果可能尚未确定。
 
 每次循环都会重新构建两个角色。服务端收到 `42` 时正常回复，收到 `-1` 时则在客户端等待回复期间抛出错误。
 
@@ -214,7 +214,7 @@ fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
 | 消息收发与关闭 | `SendThen`, `RecvBind`, `CloseDone` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone` |
 | 分支选择 | `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
 | 循环 | `Loop` | `ExprLoop` |
-| 带类型的错误 | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
+| [带类型的错误](agents/roles.md#handle-typed-errors) | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
 | 转换 | `Reify` → Expr | `Reflect` → Cont |
 
 参见[基准测试指南](BENCHMARKS.md)，比较完整会话的开销和队列已满时重试一次的开销。

@@ -30,6 +30,13 @@ func enterExpr[A any](m kont.Expr[A], next kont.Frame) kont.Frame {
 	return first
 }
 
+// A custom frame embedding ReturnFrame can still have work to do.
+func isReturnFrame(frame kont.Frame) bool {
+	_, value := frame.(kont.ReturnFrame)
+	_, pointer := frame.(*kont.ReturnFrame)
+	return value || pointer
+}
+
 // An erased EffectFrame reads its reply. An erased ThenFrame reads Second.Value.
 func frameIgnoresInput(frame kont.Frame) bool {
 	if _, ok := frame.(*kont.EffectFrame[kont.Erased]); ok {

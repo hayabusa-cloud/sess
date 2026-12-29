@@ -157,7 +157,7 @@ Une nouvelle version ne remplace la précédente qu’à son entrée dans la fil
 
 ### Gestion des erreurs
 
-`RunError` et `RunErrorExpr` s’arrêtent au premier `Throw` non intercepté du type attendu. **Vérifiez d’abord `thrown`.** Si le pointeur vaut nil, les deux résultats locaux sont définitifs. Sinon, `*thrown` contient la cause de l’arrêt et le résultat de l’autre rôle peut encore être en attente.
+`RunError` et `RunErrorExpr` s’arrêtent dès qu’un rôle se termine avec `Left`. Ce résultat peut provenir d’un `Throw` non intercepté du type attendu ou d’une opération d’erreur personnalisée. **Vérifiez d’abord `thrown`.** Si le pointeur vaut nil, les deux rôles ont réussi. Sinon, `*thrown` contient la cause de l’arrêt et le résultat de l’autre rôle peut encore être en attente.
 
 Chaque itération crée une nouvelle paire de rôles. Le serveur répond à `42`. S’il reçoit `-1`, il lève une erreur pendant que le client attend la réponse.
 
@@ -214,7 +214,7 @@ Le code appelant coordonne l’accès aux extrémités. Le transport ne vérifie
 | Échange et fermeture | `SendThen`, `RecvBind`, `CloseDone` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone` |
 | Choix | `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
 | Répétition | `Loop` | `ExprLoop` |
-| Erreurs typées | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
+| [Erreurs typées](agents/roles.md#handle-typed-errors) | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
 | Conversion | `Reify` → Expr | `Reflect` → Cont |
 
 Consultez le [guide des mesures de performance](BENCHMARKS.md) pour comparer un échange complet avec une seule tentative sur une file pleine.

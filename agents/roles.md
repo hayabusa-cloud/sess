@@ -12,12 +12,20 @@ Sketch both sides of one exchange, including each exit. Go checks each operation
 
 Use Go functions for Cont roles and explicit frames for Expr roles. Rebuild fused Expr roles, including their suffixes, on each run. Copies of a pending `Reify` result share one invocation. `Reflect` preserves the expression’s reuse constraints.
 
-## Handle rejection
+## Handle typed errors
 
-Send a reply or branch if the peer must act on a rejection. A matching uncaught `Throw` ends `RunError` or `RunErrorExpr` immediately. Read the third result first. A non-nil pointer carries the first uncaught cause, even if the cause itself is nil. Only a nil pointer guarantees both local results are final.
+`RunError` and `RunErrorExpr` stop when either role finishes with `Left`, including a matching uncaught `Throw`. Read the third result first. A nil pointer means both roles succeeded. A non-nil pointer carries the cause, even if the cause itself is nil. The runner discards any pending peer suspension.
+
+If the peer must act on a rejection, send it as a reply or branch and let both roles finish. Throwing immediately after a send can stop the pair before the peer reads the message. If the sender needs confirmation, [wait for an acknowledgment](../example_test.go#L15).
+
+`kont.CatchError` handles only error operations in its body and recovery function. Use `kont.Bind` to [send the recovered value](../error_test.go#L277) afterward.
+
+For a Cont role that runs with either `ExecError` or `RunError`, use `kont.Pure(v)` or call the continuation with `v`. If a `Shift` or `Suspend` callback skips its continuation, `ExecError` expects a final `kont.Either[E, R]`. A bare nil here gives `Right` of the zero value of `R`. `RunError` expects the role's local result `R`. Pass `sess.Reflect(sess.Reify(role))` to `ExecError` for a callback that returns `R` directly.
+
+For a custom `DispatchError`, check [how long the runner keeps the error context](advance.md#custom-error-operations).
 
 [Compare an accepted request with a rejected one](../example_test.go#L72) and [check both branches](../session_test.go#L184).
 
 ```sh
-GOWORK=off go test -timeout=120s -run '^(ExampleRunExpr|ExampleRunErrorExpr|TestSelectOfferLeft|TestSelectOfferRight|TestLoopCounter|TestErrorRunnersNilThrow)$' -v .
+GOWORK=off go test -timeout=120s -run '^(ExampleRun|ExampleRunExpr|ExampleRunErrorExpr|TestSelectOfferLeft|TestSelectOfferRight|TestLoopCounter|TestErrorRunnersNilThrow|TestErrorRunnersNormalNil|TestExecErrorCatchRecovery|TestErrorRunnerLocalAnswer)$' -v .
 ```

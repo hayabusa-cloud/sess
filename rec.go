@@ -29,7 +29,7 @@ func ExprLoop[S, A any](initial S, step func(S) kont.Expr[kont.Either[S, A]]) ko
 	s := initial
 	for {
 		m := step(s)
-		if _, ok := m.Frame.(kont.ReturnFrame); ok {
+		if isReturnFrame(m.Frame) {
 			if left, ok := m.Value.GetLeft(); ok {
 				s = left
 				continue
