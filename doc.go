@@ -50,8 +50,12 @@
 // # Errors
 //
 // For typed errors, use [StepError] with an Expr role or [Reify] a Cont
-// role first. [AdvanceError] returns a final Left on a matching uncaught
-// throw. With [RunError] or [RunErrorExpr], check the third result first.
-// A non-nil pointer identifies the first uncaught throw and ends the pair.
-// The other role's result may still be unresolved.
+// role first. [AdvanceError] returns Left for a matching uncaught throw.
+// A custom error operation can also finish a role with Left or Right.
+//
+// [RunError] and [RunErrorExpr] stop at the first final Left. Check the
+// third result first. A non-nil pointer holds the error, even when the
+// error itself is nil. The runner keeps a completed peer's Right result.
+// If the peer is still pending, the runner discards its suspension. The
+// peer's zero-value [code.hybscloud.com/kont.Either] also reports Left.
 package sess

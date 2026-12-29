@@ -10,16 +10,22 @@ Start a Cont role with `kont.Step(role)` or an Expr role with `sess.Step(role)`.
 
 Each direction has separate payload and choice queues. A blocked `Recv` needs a peer `Send`. A blocked `Offer` needs a peer selection. When a queue fills, the peer must perform the matching receive or offer. Across several pairs, make sure that peer can reach the operation that frees space. [Follow the fifth item through both queues](../example_test.go#L33).
 
-For typed errors, begin with `sess.StepError[E](expr)` or `sess.StepError[E](sess.Reify(role))`. Use `sess.AdvanceError[E]` for each attempt. A matching uncaught throw finishes the role with `Left`. Interpret the `Either` only when the suspension is nil.
+For typed errors, begin with `sess.StepError[E](expr)` or `sess.StepError[E](sess.Reify(role))`. Use `sess.AdvanceError[E]` for each attempt. Read the `Either` only when the suspension is nil. In the [receive and retry example](../example_test.go#L99), the receive succeeds with `err == nil` and leaves a pending `Throw`. The next call handles the throw and returns the final `Left`.
+
+## Custom error operations
+
+A custom `DispatchError` can return `(reply, true)` to continue or `(answer, false)` to finish with a `kont.Either[E, R]`. A nil answer means `Left` of the zero value of `E`. Setting `HasErr` takes precedence over either return.
+
+`AdvanceError`, `RunError` and `RunErrorExpr` give each error operation a fresh `kont.ErrorContext`. `ExecError` and `ExecErrorExpr` share one context per call. Keep state needed across operations in the role.
 
 ## Integrate a driver
 
 Call `Advance` directly when only queue availability matters. For socket input, let the adapter decode and send the value through the peer endpoint before retrying the receive. A backend completion alone leaves the session queue unchanged.
 
-If permission depends on earlier events, update the `tempo` state and use `cove.CheckSuspension` before each attempt. On refusal, retain the original suspension for retry or discard. On success, pass the view’s `Suspension` to `Advance` while the requirement holds through resumption. Recheck on retry.
+If permission depends on earlier events, import `code.hybscloud.com/cove/step`. Pair the latest `tempo` observation with the pending suspension using `v := step.Observe(ctx, h)`. Check `v.PendingIf(allowed)` before each attempt. On refusal, keep `h` for retry or discard. On success, call `Advance(ep, h)` while the condition holds through resumption. Refresh the observation on retry.
 
 Serialize attempts and discard. To abandon a live suspension, call `h.Discard()` once. A queue operation takes effect before resumption. Discarding a successor leaves earlier transfers intact.
 
 ```sh
-GOWORK=off go test -timeout=120s -run '^(ExampleAdvance|ExampleAdvance_backpressure|TestAdvanceAffine|TestAdvanceErrorWouldBlock|TestStepErrorThrow)$' -v .
+GOWORK=off go test -timeout=120s -run '^(ExampleAdvance|ExampleAdvance_backpressure|ExampleAdvanceError|TestAdvanceAffine|TestAdvanceErrorWouldBlock|TestStepErrorThrow|TestErrorContextLifetime)$' -v .
 ```

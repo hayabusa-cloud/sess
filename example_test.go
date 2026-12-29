@@ -94,3 +94,33 @@ func ExampleRunErrorExpr() {
 	// got 42 ok
 	// negative request
 }
+
+// A successful receive can leave a Throw for the next step.
+func ExampleAdvanceError() {
+	sender, receiver := sess.New()
+	role := sess.ExprRecvBind(func(n int) kont.Expr[int] {
+		if n < 0 {
+			return kont.ExprThrowError[string, int]("negative request")
+		}
+		return kont.ExprReturn(n)
+	})
+
+	result, pending := sess.StepError[string](role)
+	for pending != nil {
+		var err error
+		result, pending, err = sess.AdvanceError(receiver, pending)
+		if iox.IsWouldBlock(err) {
+			fmt.Println("waiting for request")
+			sess.ExecExpr(sender, kont.ExprPerform(sess.Send[int]{Value: -1}))
+		} else if pending != nil {
+			fmt.Printf("next %T\n", pending.Op())
+		}
+	}
+	if cause, failed := result.GetLeft(); failed {
+		fmt.Println(cause)
+	}
+	// Output:
+	// waiting for request
+	// next kont.Throw[string]
+	// negative request
+}

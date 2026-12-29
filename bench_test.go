@@ -461,6 +461,22 @@ func BenchmarkExec(b *testing.B) {
 	}
 }
 
+// BenchmarkExecError measures a prebuilt role and its peer on an existing pair.
+func BenchmarkExecError(b *testing.B) {
+	sender, receiver := sess.New()
+	send := kont.Perform(sess.Send[int]{Value: 42})
+	recv := kont.ExprPerform(sess.Recv[int]{})
+	b.ReportAllocs()
+	for b.Loop() {
+		if result := sess.ExecError[string](sender, send); !result.IsRight() {
+			b.Fatalf("send failed: %v", result)
+		}
+		if got := sess.ExecExpr(receiver, recv); got != 42 {
+			b.Fatalf("received %d, want 42", got)
+		}
+	}
+}
+
 // BenchmarkErrorPath measures RunError with error handler dispatch.
 func BenchmarkErrorPath(b *testing.B) {
 	b.ReportAllocs()
@@ -479,7 +495,11 @@ func BenchmarkErrorPath(b *testing.B) {
 		server := sess.RecvBind(func(s string) kont.Eff[string] {
 			return sess.CloseDone(s)
 		})
-		sess.RunError[string, string, string](client, server)
+		left, right, thrown := sess.RunError[string](client, server)
+		want := kont.Right[string]("recovered")
+		if thrown != nil || left != want || right != want {
+			b.Fatalf("recovery returned (%v, %v, %v)", left, right, thrown)
+		}
 	}
 }
 

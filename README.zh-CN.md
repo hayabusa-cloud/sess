@@ -157,7 +157,9 @@ fmt.Println(message) // hello
 
 ### 错误处理
 
-`RunError` 和 `RunErrorExpr` 遇到第一个类型匹配且未被捕获的 `Throw` 时就会停止。**先检查 `thrown`。** 如果它为 nil，双方的本地结果都已确定。否则，`*thrown` 是中止原因，另一方的结果可能尚未确定。
+任一方以 `Left` 结束时，`RunError` 和 `RunErrorExpr` 就会停止。类型匹配且未被捕获的 `Throw` 和自定义错误操作都可能产生这一结果。
+
+**先检查 `thrown`。** 如果它为 nil，双方都已成功结束。否则，`*thrown` 是中止原因。如果另一方仍在等待，运行器会丢弃其挂起对象。此时另一方返回的是 `Either` 的零值，也会显示为 `Left`。
 
 每次循环都会重新构建两个角色。服务端收到 `42` 时正常回复，收到 `-1` 时则在客户端等待回复期间抛出错误。
 
@@ -187,14 +189,16 @@ for _, n := range []int{42, -1} {
 // negative request
 ```
 
-单步处理错误时，将 Expr 角色传给 `StepError[E]`。如果是 Cont 角色，先用 `sess.Reify(role)` 转换。遇到类型匹配且未捕获的错误时，`AdvanceError[E]` 返回最终结果 `Left`。如果队列操作受阻，它会返回原来的挂起对象供重试。
+单步处理类型化错误时，将 Expr 角色传给 `StepError[E]`。如果是 Cont 角色，先用 `sess.Reify(role)` 转换。每次调用 `AdvanceError[E]` 只尝试一个操作。**仅在 `next` 为 nil 时读取结果。** [接收受阻](example_test.go#L99)时，调用会返回原来的挂起对象供重试。即使重试成功，下一步也可能还要处理 `Throw`。
 
 ```go
 ep, _ := sess.New()
 _, pending := sess.StepError[string](kont.ExprThrowError[string, int]("boom"))
 result, next, err := sess.AdvanceError[string](ep, pending)
-cause, ok := result.GetLeft()
-fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
+if err == nil && next == nil {
+	cause, ok := result.GetLeft()
+	fmt.Println(cause, ok) // boom true
+}
 ```
 
 ## 使用约定
@@ -214,19 +218,19 @@ fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
 | 消息收发与关闭 | `SendThen`, `RecvBind`, `CloseDone` | `ExprSendThen`, `ExprRecvBind`, `ExprCloseDone` |
 | 分支选择 | `SelectLThen`, `SelectRThen`, `OfferBranch` | `ExprSelectLThen`, `ExprSelectRThen`, `ExprOfferBranch` |
 | 循环 | `Loop` | `ExprLoop` |
-| 带类型的错误 | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
+| [带类型的错误](agents/roles.md#handle-typed-errors) | `ExecError`, `RunError` | `ExecErrorExpr`, `RunErrorExpr` |
 | 转换 | `Reify` → Expr | `Reflect` → Cont |
 
 参见[基准测试指南](BENCHMARKS.md)，比较完整会话的开销和队列已满时重试一次的开销。
 
 ## 参考文献
 
-- Kohei Honda. 1993. Types for Dyadic Interaction. In *Proc. 4th International Conference on Concurrency Theory (CONCUR '93)*. LNCS 715, 509–523. https://doi.org/10.1007/3-540-57208-2_35
-- Kohei Honda, Vasco T. Vasconcelos, and Makoto Kubo. 1998. Language Primitives and Type Discipline for Structured Communication-Based Programming. In *Proc. 7th European Symposium on Programming (ESOP '98)*. LNCS 1381, 122–138. https://doi.org/10.1007/BFb0053567
-- Philip Wadler. 2014. Propositions as Sessions. *Journal of Functional Programming* 24, 2-3 (2014), 384–418. https://doi.org/10.1017/S095679681400001X
-- Dominic A. Orchard and Nobuko Yoshida. 2016. Effects as Sessions, Sessions as Effects. In *Proc. 43rd Annual ACM SIGPLAN-SIGACT Symposium on Principles of Programming Languages (POPL '16)*. 568–581. https://doi.org/10.1145/2837614.2837634
-- Sam Lindley and J. Garrett Morris. 2022. Lightweight Functional Session Types. In *Behavioural Types: From Theory to Tools*. 265–286. https://doi.org/10.1201/9781003337331-12
-- Simon Fowler, Sam Lindley, J. Garrett Morris, and Sára Decova. 2019. Exceptional Asynchronous Session Types: Session Types without Tiers. *Proc. ACM Program. Lang.* 3, POPL (Jan. 2019), 1–29. https://doi.org/10.1145/3290341
+- Kohei Honda. 1993. Types for Dyadic Interaction. In *Proc. 4th International Conference on Concurrency Theory (CONCUR '93)*. LNCS 715, 509–523. DOI `10.1007/3-540-57208-2_35`. [Extended version (PDF)](https://www.kurims.kyoto-u.ac.jp/~kyodo/kokyuroku/contents/pdf/0851-05.pdf)
+- Kohei Honda, Vasco T. Vasconcelos, and Makoto Kubo. 1998. Language Primitives and Type Discipline for Structured Communication-Based Programming. In *Proc. 7th European Symposium on Programming (ESOP '98)*. LNCS 1381, 122–138. DOI `10.1007/BFb0053567`. [Archived manuscript (PDF)](https://web.archive.org/web/20250708055258/https://www.di.fc.ul.pt/~vv/papers/honda.vasconcelos.kubo_language-primitives.pdf)
+- Philip Wadler. 2014. Propositions as Sessions. *Journal of Functional Programming* 24, 2–3 (May 2014), 384–418. DOI `10.1017/S095679681400001X`. [PDF](https://homepages.inf.ed.ac.uk/wadler/papers/propositions-as-sessions/propositions-as-sessions-jfp.pdf)
+- Dominic A. Orchard and Nobuko Yoshida. 2016. Effects as Sessions, Sessions as Effects. In *Proc. 43rd Annual ACM SIGPLAN-SIGACT Symposium on Principles of Programming Languages (POPL '16)*. 568–581. DOI `10.1145/2837614.2837634`. [PDF](https://kar.kent.ac.uk/57481/1/popl16-orchard-yoshida.pdf)
+- Sam Lindley and J. Garrett Morris. 2017. Lightweight Functional Session Types. In *Behavioural Types: From Theory to Tools*. 265–286. DOI `10.1201/9781003337331-12`. [Author manuscript (PDF)](https://homepages.inf.ed.ac.uk/slindley/papers/fst.pdf)
+- Simon Fowler, Sam Lindley, J. Garrett Morris, and Sára Decova. 2019. Exceptional Asynchronous Session Types: Session Types without Tiers. *Proc. ACM Program. Lang.* 3, POPL (Jan. 2019), Article 28, 1–29. DOI `10.1145/3290341`. [Corrected version (PDF)](https://simonjf.com/writing/zap.pdf)
 
 ## 依赖项
 
