@@ -10,7 +10,7 @@ Start a Cont role with `kont.Step(role)` or an Expr role with `sess.Step(role)`.
 
 Each direction has separate payload and choice queues. A blocked `Recv` needs a peer `Send`. A blocked `Offer` needs a peer selection. When a queue fills, the peer must perform the matching receive or offer. Across several pairs, make sure that peer can reach the operation that frees space. [Follow the fifth item through both queues](../example_test.go#L33).
 
-For typed errors, begin with `sess.StepError[E](expr)` or `sess.StepError[E](sess.Reify(role))`. Use `sess.AdvanceError[E]` for each attempt. Interpret the `Either` only when the suspension is nil. A matching uncaught throw finishes the role with `Left`.
+For typed errors, begin with `sess.StepError[E](expr)` or `sess.StepError[E](sess.Reify(role))`. Use `sess.AdvanceError[E]` for each attempt. Read the `Either` only when the suspension is nil. In the [receive and retry example](../example_test.go#L99), the receive succeeds with `err == nil` and leaves a pending `Throw`. The next call handles the throw and returns the final `Left`.
 
 ## Custom error operations
 
@@ -27,5 +27,5 @@ If permission depends on earlier events, import `code.hybscloud.com/cove/step`. 
 Serialize attempts and discard. To abandon a live suspension, call `h.Discard()` once. A queue operation takes effect before resumption. Discarding a successor leaves earlier transfers intact.
 
 ```sh
-GOWORK=off go test -timeout=120s -run '^(ExampleAdvance|ExampleAdvance_backpressure|TestAdvanceAffine|TestAdvanceErrorWouldBlock|TestStepErrorThrow|TestErrorContextLifetime)$' -v .
+GOWORK=off go test -timeout=120s -run '^(ExampleAdvance|ExampleAdvance_backpressure|ExampleAdvanceError|TestAdvanceAffine|TestAdvanceErrorWouldBlock|TestStepErrorThrow|TestErrorContextLifetime)$' -v .
 ```

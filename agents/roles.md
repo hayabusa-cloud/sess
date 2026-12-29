@@ -14,7 +14,9 @@ Use Go functions for Cont roles and explicit frames for Expr roles. Rebuild fuse
 
 ## Handle typed errors
 
-`RunError` and `RunErrorExpr` stop when either role finishes with `Left`, including a matching uncaught `Throw`. Read the third result first. A nil pointer means both roles succeeded. A non-nil pointer carries the cause, even if the cause itself is nil. The runner discards any pending peer suspension.
+`RunError` and `RunErrorExpr` stop when either role finishes with `Left`, including a matching uncaught `Throw`. Read the third result first. A nil pointer means both roles succeeded. A non-nil pointer carries the cause, even if the cause itself is nil.
+
+A peer that already finished keeps its `Right` result. If the peer is still waiting, the runner discards its suspension. The peer’s zero-value result also reports `Left`, so `IsLeft()` alone cannot identify which role failed. With a [nil cause](../error_test.go#L799), both local results can be identical.
 
 If the peer must act on a rejection, send it as a reply or branch and let both roles finish. Throwing immediately after a send can stop the pair before the peer reads the message. If the sender needs confirmation, [wait for an acknowledgment](../example_test.go#L15).
 
@@ -27,5 +29,5 @@ For a custom `DispatchError`, check [how long the runner keeps the error context
 [Compare an accepted request with a rejected one](../example_test.go#L72) and [check both branches](../session_test.go#L184).
 
 ```sh
-GOWORK=off go test -timeout=120s -run '^(ExampleRun|ExampleRunExpr|ExampleRunErrorExpr|TestSelectOfferLeft|TestSelectOfferRight|TestLoopCounter|TestErrorRunnersNilThrow|TestErrorRunnersNormalNil|TestExecErrorCatchRecovery|TestErrorRunnerLocalAnswer)$' -v .
+GOWORK=off go test -timeout=120s -run '^(ExampleRun|ExampleRunExpr|ExampleRunErrorExpr|TestSelectOfferLeft|TestSelectOfferRight|TestLoopCounter|TestErrorRunnersNilThrow|TestErrorRunnersNormalNil|Test(Exec|Run)Error(Expr)?CatchRecovery|TestErrorRunnerLocalAnswer)$' -v .
 ```

@@ -55,5 +55,7 @@
 //
 // [RunError] and [RunErrorExpr] stop at the first final Left. Check the
 // third result first. A non-nil pointer holds the error, even when the
-// error itself is nil. The other role's result may still be unresolved.
+// error itself is nil. The runner keeps a completed peer's Right result.
+// If the peer is still pending, the runner discards its suspension. The
+// peer's zero-value [code.hybscloud.com/kont.Either] also reports Left.
 package sess

@@ -150,9 +150,13 @@ func RunError[E, A, B any](a kont.Eff[A], b kont.Eff[B]) (kont.Either[E, A], kon
 // gets a fresh [kont.ErrorContext].
 //
 // The first role to finish with Left ends the session. The third result
-// points to that error, even if its value is zero. Check this pointer
-// before reading the peer's result, which may still be unresolved.
-// A nil pointer means both roles finished successfully.
+// points to that error, even if its value is zero. A nil pointer means
+// both roles succeeded.
+//
+// Check this pointer before interpreting either local result. A peer that
+// already finished keeps its Right result. If the peer is still pending,
+// the runner discards its suspension and returns the zero [kont.Either]
+// for that peer. This value also reports Left.
 func RunErrorExpr[E, A, B any](a kont.Expr[A], b kont.Expr[B]) (kont.Either[E, A], kont.Either[E, B], *E) {
 	epA, epB := New()
 	resultA, suspA := StepError[E, A](a)
@@ -206,8 +210,8 @@ func RunErrorExpr[E, A, B any](a kont.Expr[A], b kont.Expr[B]) (kont.Either[E, A
 }
 
 // StepError runs a protocol to its first return or operation. A return yields
-// Right(result) and a nil suspension. An operation, including Throw, yields a
-// suspension for AdvanceError.
+// Right(result) and a nil suspension. For an operation, including [kont.Throw],
+// ignore the result and pass the suspension to [AdvanceError].
 func StepError[E, R any](protocol kont.Expr[R]) (kont.Either[E, R], *kont.Suspension[kont.Either[E, R]]) {
 	if isReturnFrame(protocol.Frame) {
 		return kont.Right[E](protocol.Value), nil
@@ -222,12 +226,15 @@ func (rightFrame[E, R]) Unwind(v kont.Erased) (kont.Erased, kont.Frame) {
 	return kont.Right[E](resultOrZero[R](v)), kont.ReturnFrame{}
 }
 
-// AdvanceError dispatches the suspended operation on the endpoint. On
-// [iox.ErrWouldBlock] it returns the same suspension for retry. A matching
-// Throw or a terminal DispatchError answer discards the suspension and
-// returns the result described by [ExecError]. As with [Advance], one owner
-// serializes attempts with discard. Each matching error operation receives
-// a fresh [kont.ErrorContext].
+// AdvanceError tries one suspended operation on the endpoint. On
+// [iox.ErrWouldBlock] it returns the same suspension for retry. A successful
+// step may yield another operation. Read the [kont.Either] only when the
+// returned suspension is nil.
+//
+// A matching [kont.Throw] or a terminal DispatchError answer discards the
+// suspension and returns the result described by [ExecError]. Each matching
+// error operation receives a fresh [kont.ErrorContext]. As with [Advance],
+// one owner serializes attempts with discard.
 func AdvanceError[E, R any](ep *Endpoint, susp *kont.Suspension[kont.Either[E, R]]) (kont.Either[E, R], *kont.Suspension[kont.Either[E, R]], error) {
 	// Session ops: non-blocking dispatch
 	op := susp.Op()

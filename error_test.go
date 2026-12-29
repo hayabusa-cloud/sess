@@ -229,7 +229,7 @@ func TestRunErrorCustomExitWithBlockedPeer(t *testing.T) {
 	}
 }
 
-func TestExecErrorSuccess(t *testing.T) {
+func TestRunErrorSuccess(t *testing.T) {
 	// Success path: no error thrown, result is Right
 	client := sess.SendThen(42, sess.CloseDone("ok"))
 	server := sess.RecvBind(func(n int) kont.Eff[string] {
@@ -254,7 +254,7 @@ func TestExecErrorSuccess(t *testing.T) {
 	}
 }
 
-func TestExecErrorThrow(t *testing.T) {
+func TestRunErrorThrow(t *testing.T) {
 	// Throw path: client throws, result is Left
 	client := sess.SendThen(42,
 		kont.ThrowError[string, string]("boom"),
@@ -274,44 +274,50 @@ func TestExecErrorThrow(t *testing.T) {
 	}
 }
 
-func TestExecErrorCatchRecovery(t *testing.T) {
-	// Catch recovery: error-only body/handler, then session ops
-	// Catch body and handler must be pure error effects (no session ops).
-	protocol := kont.Bind(
-		kont.CatchError(
-			kont.ThrowError[string, string]("fail"),
-			func(e string) kont.Eff[string] {
-				return kont.Pure("recovered: " + e)
-			},
-		),
-		func(s string) kont.Eff[string] {
-			return sess.SendThen(s, sess.CloseDone(s))
-		},
+func recoverAndSend() kont.Eff[string] {
+	caught := kont.CatchError(
+		kont.ThrowError[string, string]("fail"),
+		func(e string) kont.Eff[string] { return kont.Pure("recovered: " + e) },
 	)
-
-	server := sess.RecvBind(func(s string) kont.Eff[string] {
-		return sess.CloseDone(s)
+	return kont.Bind(caught, func(s string) kont.Eff[string] {
+		return sess.SendThen(s, sess.CloseDone(s))
 	})
+}
 
-	clientResult, serverResult, thrown := sess.RunError[string, string, string](protocol, server)
+func requireRecovery(t *testing.T, peer *sess.Endpoint, result kont.Either[string, string]) {
+	t.Helper()
+	const want = "recovered: fail"
+	if result != kont.Right[string](want) {
+		t.Fatalf("sender returned %v, want Right(%q)", result, want)
+	}
+	if got := advanceOne(t, peer, kont.ExprPerform(sess.Recv[string]{})); got != want {
+		t.Fatalf("received %q, want %q", got, want)
+	}
+	requireEmptyPayloadQueue(t, peer)
+}
+
+func TestExecErrorCatchRecovery(t *testing.T) {
+	sender, peer := sess.New()
+	result := sess.ExecError[string](sender, recoverAndSend())
+	requireRecovery(t, peer, result)
+}
+
+func TestExecErrorExprCatchRecovery(t *testing.T) {
+	sender, peer := sess.New()
+	result := sess.ExecErrorExpr[string](sender, sess.Reify(recoverAndSend()))
+	requireRecovery(t, peer, result)
+}
+
+func TestRunErrorCatchRecovery(t *testing.T) {
+	client, server, thrown := sess.RunError[string](recoverAndSend(), sess.RecvBind(sess.CloseDone[string]))
 	requireNoSessionThrow(t, thrown)
-	if !clientResult.IsRight() {
-		t.Fatalf("client expected Right, got Left")
-	}
-	cv, _ := clientResult.GetRight()
-	if cv != "recovered: fail" {
-		t.Fatalf("client got %q, want %q", cv, "recovered: fail")
-	}
-	if !serverResult.IsRight() {
-		t.Fatalf("server expected Right, got Left")
-	}
-	sv, _ := serverResult.GetRight()
-	if sv != "recovered: fail" {
-		t.Fatalf("server got %q, want %q", sv, "recovered: fail")
+	want := kont.Right[string]("recovered: fail")
+	if client != want || server != want {
+		t.Fatalf("RunError returned (%v, %v), want (%v, %v)", client, server, want, want)
 	}
 }
 
-func TestExecErrorExprSuccess(t *testing.T) {
+func TestRunErrorExprSuccess(t *testing.T) {
 	// Expr-world success path
 	client := sess.ExprSendThen(42, sess.ExprCloseDone("ok"))
 	server := sess.ExprRecvBind(func(n int) kont.Expr[string] {
@@ -336,7 +342,7 @@ func TestExecErrorExprSuccess(t *testing.T) {
 	}
 }
 
-func TestExecErrorExprThrow(t *testing.T) {
+func TestRunErrorExprThrow(t *testing.T) {
 	// Expr-world throw path
 	client := sess.ExprSendThen(42,
 		kont.ExprThrowError[string, string]("expr-boom"),
@@ -357,36 +363,14 @@ func TestExecErrorExprThrow(t *testing.T) {
 }
 
 func TestRunErrorExprCatchRecovery(t *testing.T) {
-	client := sess.Reify(kont.Bind(
-		kont.CatchError(
-			kont.ThrowError[string, string]("fail"),
-			func(e string) kont.Eff[string] {
-				return kont.Pure("recovered: " + e)
-			},
-		),
-		func(s string) kont.Eff[string] {
-			return sess.SendThen(s, sess.CloseDone(s))
-		},
-	))
-	server := sess.ExprRecvBind(func(s string) kont.Expr[string] {
-		return sess.ExprCloseDone(s)
-	})
-
-	clientResult, serverResult, thrown := sess.RunErrorExpr[string, string, string](client, server)
+	client, server, thrown := sess.RunErrorExpr[string](
+		sess.Reify(recoverAndSend()),
+		sess.ExprRecvBind(sess.ExprCloseDone[string]),
+	)
 	requireNoSessionThrow(t, thrown)
-	if !clientResult.IsRight() {
-		t.Fatalf("client expected Right, got Left")
-	}
-	clientValue, _ := clientResult.GetRight()
-	if clientValue != "recovered: fail" {
-		t.Fatalf("client got %q, want %q", clientValue, "recovered: fail")
-	}
-	if !serverResult.IsRight() {
-		t.Fatalf("server expected Right, got Left")
-	}
-	serverValue, _ := serverResult.GetRight()
-	if serverValue != "recovered: fail" {
-		t.Fatalf("server got %q, want %q", serverValue, "recovered: fail")
+	want := kont.Right[string]("recovered: fail")
+	if client != want || server != want {
+		t.Fatalf("RunErrorExpr returned (%v, %v), want (%v, %v)", client, server, want, want)
 	}
 }
 
@@ -528,19 +512,15 @@ func TestStepErrorSuccess(t *testing.T) {
 }
 
 func TestExecErrorExprThrowAfterSend(t *testing.T) {
-	protocol := sess.ExprSendThen(1,
-		kont.ExprThrowError[string, string]("step-boom"),
-	)
-
-	epA, _ := sess.New()
-	result := sess.ExecErrorExpr[string](epA, protocol)
-	if !result.IsLeft() {
-		t.Fatalf("expected Left, got Right")
+	sender, peer := sess.New()
+	protocol := sess.ExprSendThen(1, kont.ExprThrowError[string, string]("step-boom"))
+	if got := sess.ExecErrorExpr[string](sender, protocol); got != kont.Left[string, string]("step-boom") {
+		t.Fatalf("ExecErrorExpr returned %v, want Left(step-boom)", got)
 	}
-	errVal, _ := result.GetLeft()
-	if errVal != "step-boom" {
-		t.Fatalf("error got %q, want %q", errVal, "step-boom")
+	if got := advanceOne(t, peer, kont.ExprPerform(sess.Recv[int]{})); got != 1 {
+		t.Fatalf("received %d after throw, want 1", got)
 	}
+	requireEmptyPayloadQueue(t, peer)
 }
 
 func TestStepErrorThrow(t *testing.T) {
@@ -822,9 +802,16 @@ func TestErrorRunnersNilThrow(t *testing.T) {
 	if err, ok := result.GetLeft(); !ok || err != nil {
 		t.Fatalf("ExecError got (%v, %t), want Left(nil)", err, ok)
 	}
-	left, _, thrown := sess.RunErrorExpr[error](kont.ExprThrowError[error, int](nil), kont.ExprReturn("peer"))
-	if err, ok := left.GetLeft(); !ok || err != nil || thrown == nil || *thrown != nil {
-		t.Fatalf("RunErrorExpr got (%v, %v), want Left(nil) and a reported nil throw", left, thrown)
+	zero := kont.Left[error, int](nil)
+	failed, completed, thrown := sess.RunErrorExpr[error](kont.ExprThrowError[error, int](nil), kont.ExprReturn("peer"))
+	if thrown == nil || *thrown != nil || failed != zero || completed != kont.Right[error]("peer") {
+		t.Fatalf("RunErrorExpr got (%v, %v, %v), want Left(nil), Right(peer) and a reported nil throw", failed, completed, thrown)
+	}
+
+	// Both local results look alike when the peer was waiting and the cause is nil.
+	waiting, failed, thrown := sess.RunError[error](kont.Perform(sess.Recv[int]{}), kont.ThrowError[error, int](nil))
+	if thrown == nil || *thrown != nil || waiting != zero || failed != zero {
+		t.Fatalf("RunError got (%v, %v, %v), want two zero results and a reported nil throw", waiting, failed, thrown)
 	}
 }
 

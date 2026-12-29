@@ -157,7 +157,9 @@ Une nouvelle version ne remplace la précédente qu’à son entrée dans la fil
 
 ### Gestion des erreurs
 
-`RunError` et `RunErrorExpr` s’arrêtent dès qu’un rôle se termine avec `Left`. Ce résultat peut provenir d’un `Throw` non intercepté du type attendu ou d’une opération d’erreur personnalisée. **Vérifiez d’abord `thrown`.** Si le pointeur vaut nil, les deux rôles ont réussi. Sinon, `*thrown` contient la cause de l’arrêt et le résultat de l’autre rôle peut encore être en attente.
+`RunError` et `RunErrorExpr` s’arrêtent dès qu’un rôle se termine avec `Left`. Ce résultat peut provenir d’un `Throw` non intercepté du type attendu ou d’une opération d’erreur personnalisée.
+
+**Vérifiez d’abord `thrown`.** Si le pointeur vaut nil, les deux rôles ont réussi. Sinon, `*thrown` contient la cause de l’arrêt. Si l’autre rôle attendait encore, le moteur a abandonné sa suspension. La valeur zéro de `Either` renvoyée pour ce rôle indique elle aussi `Left`.
 
 Chaque itération crée une nouvelle paire de rôles. Le serveur répond à `42`. S’il reçoit `-1`, il lève une erreur pendant que le client attend la réponse.
 
@@ -187,14 +189,16 @@ for _, n := range []int{42, -1} {
 // negative request
 ```
 
-Pour gérer les erreurs pas à pas, passez un rôle Expr à `StepError[E]`. Pour un rôle Cont, effectuez d’abord la conversion avec `sess.Reify(role)`. En cas d’erreur non interceptée du type attendu, `AdvanceError[E]` renvoie un résultat définitif `Left`. Si la file empêche l’opération d’avancer, l’appel renvoie la même suspension pour la prochaine tentative.
+Pour gérer les erreurs typées pas à pas, passez un rôle Expr à `StepError[E]`. Pour un rôle Cont, utilisez d’abord `sess.Reify(role)`. Chaque appel à `AdvanceError[E]` tente une seule opération. **Ne lisez le résultat que si `next` vaut nil.** Si [la réception bloque](example_test.go#L99), l’appel renvoie la même suspension pour la prochaine tentative. Celle-ci peut réussir et laisser un `Throw` à traiter à l’étape suivante.
 
 ```go
 ep, _ := sess.New()
 _, pending := sess.StepError[string](kont.ExprThrowError[string, int]("boom"))
 result, next, err := sess.AdvanceError[string](ep, pending)
-cause, ok := result.GetLeft()
-fmt.Println(cause, ok, next == nil, err) // boom true true <nil>
+if err == nil && next == nil {
+	cause, ok := result.GetLeft()
+	fmt.Println(cause, ok) // boom true
+}
 ```
 
 ## Contrat d’utilisation
@@ -221,12 +225,12 @@ Consultez le [guide des mesures de performance](BENCHMARKS.md) pour comparer un 
 
 ## Références
 
-- Kohei Honda. 1993. Types for Dyadic Interaction. In *Proc. 4th International Conference on Concurrency Theory (CONCUR '93)*. LNCS 715, 509–523. https://doi.org/10.1007/3-540-57208-2_35
-- Kohei Honda, Vasco T. Vasconcelos, and Makoto Kubo. 1998. Language Primitives and Type Discipline for Structured Communication-Based Programming. In *Proc. 7th European Symposium on Programming (ESOP '98)*. LNCS 1381, 122–138. https://doi.org/10.1007/BFb0053567
-- Philip Wadler. 2014. Propositions as Sessions. *Journal of Functional Programming* 24, 2-3 (2014), 384–418. https://doi.org/10.1017/S095679681400001X
-- Dominic A. Orchard and Nobuko Yoshida. 2016. Effects as Sessions, Sessions as Effects. In *Proc. 43rd Annual ACM SIGPLAN-SIGACT Symposium on Principles of Programming Languages (POPL '16)*. 568–581. https://doi.org/10.1145/2837614.2837634
-- Sam Lindley and J. Garrett Morris. 2022. Lightweight Functional Session Types. In *Behavioural Types: From Theory to Tools*. 265–286. https://doi.org/10.1201/9781003337331-12
-- Simon Fowler, Sam Lindley, J. Garrett Morris, and Sára Decova. 2019. Exceptional Asynchronous Session Types: Session Types without Tiers. *Proc. ACM Program. Lang.* 3, POPL (Jan. 2019), 1–29. https://doi.org/10.1145/3290341
+- Kohei Honda. 1993. Types for Dyadic Interaction. In *Proc. 4th International Conference on Concurrency Theory (CONCUR '93)*. LNCS 715, 509–523. DOI `10.1007/3-540-57208-2_35`. [Extended version (PDF)](https://www.kurims.kyoto-u.ac.jp/~kyodo/kokyuroku/contents/pdf/0851-05.pdf)
+- Kohei Honda, Vasco T. Vasconcelos, and Makoto Kubo. 1998. Language Primitives and Type Discipline for Structured Communication-Based Programming. In *Proc. 7th European Symposium on Programming (ESOP '98)*. LNCS 1381, 122–138. DOI `10.1007/BFb0053567`. [Archived manuscript (PDF)](https://web.archive.org/web/20250708055258/https://www.di.fc.ul.pt/~vv/papers/honda.vasconcelos.kubo_language-primitives.pdf)
+- Philip Wadler. 2014. Propositions as Sessions. *Journal of Functional Programming* 24, 2–3 (May 2014), 384–418. DOI `10.1017/S095679681400001X`. [PDF](https://homepages.inf.ed.ac.uk/wadler/papers/propositions-as-sessions/propositions-as-sessions-jfp.pdf)
+- Dominic A. Orchard and Nobuko Yoshida. 2016. Effects as Sessions, Sessions as Effects. In *Proc. 43rd Annual ACM SIGPLAN-SIGACT Symposium on Principles of Programming Languages (POPL '16)*. 568–581. DOI `10.1145/2837614.2837634`. [PDF](https://kar.kent.ac.uk/57481/1/popl16-orchard-yoshida.pdf)
+- Sam Lindley and J. Garrett Morris. 2017. Lightweight Functional Session Types. In *Behavioural Types: From Theory to Tools*. 265–286. DOI `10.1201/9781003337331-12`. [Author manuscript (PDF)](https://homepages.inf.ed.ac.uk/slindley/papers/fst.pdf)
+- Simon Fowler, Sam Lindley, J. Garrett Morris, and Sára Decova. 2019. Exceptional Asynchronous Session Types: Session Types without Tiers. *Proc. ACM Program. Lang.* 3, POPL (Jan. 2019), Article 28, 1–29. DOI `10.1145/3290341`. [Corrected version (PDF)](https://simonjf.com/writing/zap.pdf)
 
 ## Dépendances
 
