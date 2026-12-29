@@ -94,9 +94,9 @@ func (h sessionErrorHandler[E]) Dispatch(op kont.Operation) (kont.Resumed, bool)
 //
 // A normal return produces Right. A matching [kont.Throw] produces Left.
 // As in [kont.RunError], a [kont.Shift] or [kont.Suspend] callback that
-// skips its continuation supplies a final [kont.Either] or nil for Right
-// of the zero value of R. Any other answer panics. For a callback that
-// returns the role's local value R directly, see [ExecErrorExpr].
+// ends the role without calling its continuation must return a final
+// [kont.Either] or nil for Right of the zero value of R. Any other answer
+// panics. For a callback that returns R directly, see [ExecErrorExpr].
 //
 // Matching error operations share one [kont.ErrorContext] per run.
 // A custom DispatchError may finish with (answer, false), where answer is
@@ -124,9 +124,13 @@ func ExecError[E, R any](ep *Endpoint, protocol kont.Eff[R]) kont.Either[E, R] {
 
 // ExecErrorExpr is the [kont.Expr] form of [ExecError].
 //
-// If a [kont.Shift] or [kont.Suspend] callback skips its continuation and
-// returns R directly, use ExecErrorExpr[E](ep, Reify(role)). Apply [Reify]
-// to the complete role on each run so the callback can skip later operations.
+// If a [kont.Shift] or [kont.Suspend] callback ends the role by returning
+// R directly, use ExecErrorExpr[E](ep, Reify(role)). Apply [Reify] to the
+// complete role on each run so the callback can skip later operations.
+//
+// [kont.CatchError] still runs its body and recovery separately with
+// [kont.RunError]. A callback that ends either computation early supplies
+// its final [kont.Either] or nil. On success the enclosing role continues.
 func ExecErrorExpr[E, R any](ep *Endpoint, protocol kont.Expr[R]) kont.Either[E, R] {
 	if isReturnFrame(protocol.Frame) {
 		return kont.Right[E](protocol.Value)
@@ -141,7 +145,9 @@ func ExecErrorExpr[E, R any](ep *Endpoint, protocol kont.Expr[R]) kont.Either[E,
 }
 
 // RunError applies [Reify] to each role before calling [RunErrorExpr].
-// A callback that skips its continuation supplies the role's local value.
+// A callback that ends a role without calling its continuation supplies
+// that role's local value. Inside [kont.CatchError], the body and recovery
+// follow the answer rules of [kont.RunError].
 // Each matching error operation gets a fresh [kont.ErrorContext].
 // Check the third result before reading either role's result.
 func RunError[E, A, B any](a kont.Eff[A], b kont.Eff[B]) (kont.Either[E, A], kont.Either[E, B], *E) {
