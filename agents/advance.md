@@ -14,11 +14,13 @@ For typed errors, begin with `sess.StepError[E](expr)` or `sess.StepError[E](ses
 
 ## Custom error operations
 
-Use [`sess.Local[E, A]`](../local_test.go#L16) when the operation can supply a reply of type `A` or raise an error of type `E`. `StepError` exposes the request. `AdvanceError` calls `Eval` once. A `Right` resumes the continuation, which can [return a different type](../local_test.go#L45). A `Left` raises the error.
+Use [`sess.Local[E, A]`](../local_test.go#L16) when the operation can supply a reply of type `A` or raise an error of type `E`. When the role starts with `Local`, `StepError` exposes the request without running `Eval`. `AdvanceError` calls `Eval` once. A `Right` resumes the continuation, which can [return a different type](../local_test.go#L45). A `Left` raises the error.
 
 Implement `DispatchError` directly when the operation needs the error context or can end the role early. Return `(reply, true)` to resume with `A`. Return `(answer, false)` to finish with a `kont.Either[E, R]`, where `R` is the result type of the computation being handled. A nil answer means `Left` of the zero value of `E`. Setting `HasErr` takes precedence over either return.
 
-`AdvanceError`, `RunError` and `RunErrorExpr` give each error operation a fresh `kont.ErrorContext`. `ExecError` and `ExecErrorExpr` share one context per call. Keep state needed across operations in the role.
+For direct error dispatch, `AdvanceError`, `RunError` and `RunErrorExpr` use a fresh `kont.ErrorContext` per operation. `ExecError` and `ExecErrorExpr` use one per call. Keep state needed across operations in the role.
+
+With `kont.CatchError`, the driver sees [one pending `kont.Catch`](../error_test.go#L886). `AdvanceError` runs the body and any recovery in one step. A terminal `Left` in the body starts recovery. Each branch runs under its own `kont.RunError` and shares one context across its direct operations. Keep a lookup outside the catch if the driver must check permission for that lookup separately.
 
 ## Integrate a driver
 
@@ -29,5 +31,5 @@ If permission depends on earlier events, import `code.hybscloud.com/cove/step`. 
 Serialize attempts and discard. To abandon a live suspension, call `h.Discard()` once. A queue operation takes effect before resumption. Discarding a successor leaves earlier transfers intact.
 
 ```sh
-GOWORK=off go test -timeout=120s -run '^(ExampleAdvance|ExampleAdvance_backpressure|ExampleAdvanceError|TestAdvanceAffine|TestAdvanceErrorWouldBlock|TestStepErrorThrow|TestErrorContextLifetime|TestLocalReplyAcrossRoleTypes|TestLocalNilReply)$' -v .
+GOWORK=off go test -timeout=120s -run '^(ExampleAdvance|ExampleAdvance_backpressure|ExampleAdvanceError|TestAdvanceAffine|TestAdvanceError(WouldBlock|CatchStepping|CatchContexts)|TestStepErrorThrow|TestErrorContextLifetime|TestLocalReplyAcrossRoleTypes|TestLocalNilReply)$' -v .
 ```

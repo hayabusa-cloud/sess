@@ -99,8 +99,11 @@ func (h sessionErrorHandler[E]) Dispatch(op kont.Operation) (kont.Resumed, bool)
 // [kont.Either] or nil for Right of the zero value of R. Any other answer
 // panics. For a callback that returns R directly, see [ExecErrorExpr].
 //
-// Matching error operations share one [kont.ErrorContext] per run.
-// A custom DispatchError returns (reply, true) to resume the operation
+// ExecError uses one [kont.ErrorContext] for the error operations it
+// handles directly. [kont.CatchError] runs its body and recovery in
+// separate contexts.
+//
+// At role level, DispatchError returns (reply, true) to resume the operation
 // or (answer, false) to finish the role. The answer must be a
 // [kont.Either][E, R] or nil for its zero value (Left). A raised error
 // takes precedence. The runner leaves the context as the operation set it.
@@ -150,7 +153,7 @@ func ExecErrorExpr[E, R any](ep *Endpoint, protocol kont.Expr[R]) kont.Either[E,
 // A callback that ends a role without calling its continuation supplies
 // that role's local value. Inside [kont.CatchError], the body and recovery
 // follow the answer rules of [kont.RunError].
-// Each matching error operation gets a fresh [kont.ErrorContext].
+// RunError uses a fresh [kont.ErrorContext] for each direct error dispatch.
 // Check the third result before reading either role's result. As in
 // [RunErrorExpr], it panics on a queue deadlock.
 func RunError[E, A, B any](a kont.Eff[A], b kont.Eff[B]) (kont.Either[E, A], kont.Either[E, B], *E) {
@@ -158,8 +161,8 @@ func RunError[E, A, B any](a kont.Eff[A], b kont.Eff[B]) (kont.Either[E, A], kon
 }
 
 // RunErrorExpr runs both protocols on a fresh endpoint pair. The calling
-// goroutine drives both roles. As in [AdvanceError], each matching error
-// operation gets a fresh [kont.ErrorContext].
+// goroutine drives both roles. As in [AdvanceError], each error operation
+// the runner dispatches directly gets a fresh [kont.ErrorContext].
 //
 // The first role to finish with Left ends the session. The third result
 // points to that error, even if its value is zero. A nil pointer means
@@ -216,7 +219,8 @@ func RunErrorExpr[E, A, B any](a kont.Expr[A], b kont.Expr[B]) (kont.Either[E, A
 
 // StepError runs a protocol to its first return or operation. A return yields
 // Right(result) and a nil suspension. For an operation, including [kont.Throw],
-// ignore the result and pass the suspension to [AdvanceError].
+// ignore the result and pass the suspension to [AdvanceError]. A call to
+// [kont.CatchError] exposes a single [kont.Catch] to the driver.
 func StepError[E, R any](protocol kont.Expr[R]) (kont.Either[E, R], *kont.Suspension[kont.Either[E, R]]) {
 	if isReturnFrame(protocol.Frame) {
 		return kont.Right[E](protocol.Value), nil
@@ -234,12 +238,15 @@ func (rightFrame[E, R]) Unwind(v kont.Erased) (kont.Erased, kont.Frame) {
 // AdvanceError tries one suspended operation on the endpoint. On
 // [iox.ErrWouldBlock] it returns the same suspension for retry. A successful
 // step may yield another operation. Read the [kont.Either] only when the
-// returned suspension is nil.
+// returned suspension is nil. As with [Advance], one owner serializes
+// attempts with discard.
 //
-// A matching [kont.Throw] or a terminal DispatchError answer discards the
-// suspension and returns the result described by [ExecError]. Each matching
-// error operation receives a fresh [kont.ErrorContext]. As with [Advance],
-// one owner serializes attempts with discard.
+// AdvanceError passes a fresh [kont.ErrorContext] to the suspended error
+// operation. [kont.Catch] runs its body and any recovery within this
+// call, each with its own context.
+//
+// At role level, a matching [kont.Throw] or a terminal DispatchError answer
+// discards the suspension and returns the result described by [ExecError].
 func AdvanceError[E, R any](ep *Endpoint, susp *kont.Suspension[kont.Either[E, R]]) (kont.Either[E, R], *kont.Suspension[kont.Either[E, R]], error) {
 	return advanceError(ep, susp, nil)
 }
