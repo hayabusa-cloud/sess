@@ -40,13 +40,15 @@ For a fallible step within a role, use [`sess.Local[E, A]`](../local_test.go#L16
 
 `RunError` and `RunErrorExpr` return one [`sess.Result`](../result.go) for the pair. `Values()` returns both values and `true` when both roles succeed. The first final `Left` stops the pair. In that case `Values()` returns two zero values and `false`, and `Cause()` returns the error and `true` even for a [nil error](../error_test.go#L686).
 
+If you used `a, b, thrown` in v0.2.3, assign the call to `result` and [check `cause, failed := result.Cause()`](../example_test.go#L72). Replace `thrown != nil` with `failed` and `*thrown` with `cause`. On success, replace both `GetRight()` calls with `result.Values()`.
+
 Use `First()` and `Second()` in argument order to [inspect each role](../result_test.go#L15). Each returns a value and a status.
 
 | Status | What happened |
 | --- | --- |
 | `sess.Succeeded` | The role finished. Its value is available even if the peer failed later. |
 | `sess.Failed` | The role supplied the error reported by `Cause()`. |
-| `sess.Discarded` | The peer failed while this role was pending. The runner discarded its suspension. |
+| `sess.Discarded` | The peer failed. The runner [discarded the pending suspension](../run_test.go#L194) without resuming it. Earlier transfers remain in effect. |
 
 A final `Right` ends one role. If the peer must act on a rejection, communicate it before returning. For example, use `SelectRThen` to choose the rejection branch and have the peer handle it with `OfferBranch`. Throwing immediately after a send can stop the pair before the peer reads the message. If the sender needs confirmation, [wait for an acknowledgment](../example_test.go#L15).
 

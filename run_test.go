@@ -211,7 +211,12 @@ func TestPairedRunnersDiscardAfterProgress(t *testing.T) {
 					if n != 1 {
 						t.Fatalf("received %d, want 1", n)
 					}
-					return sess.ExprSendThen(2, suffix)
+					// Both resume and discard consume the suffix. Only resume runs the map.
+					reply := kont.ExprMap(kont.ExprPerform(sess.Send[int]{Value: 2}), func(ack struct{}) struct{} {
+						t.Error("resumed the pending reply after peer failure")
+						return ack
+					})
+					return kont.ExprThen(reply, suffix)
 				})
 				return sender, receiver, suffix
 			}
