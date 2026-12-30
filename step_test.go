@@ -376,30 +376,34 @@ func TestAdvanceUnhandledPanics(t *testing.T) {
 }
 
 func TestAdvanceAffine(t *testing.T) {
-	// Double susp.Resume panics
-	protocol := sess.ExprCloseDone[string]("done")
-
-	_, susp := sess.Step[string](protocol)
-	if susp == nil {
-		t.Fatal("expected suspension")
+	sender, receiver := sess.New()
+	endpoint, peer := sess.New()
+	_, send := sess.Step(sess.ExprSendThen(endpoint, kont.ExprPerform(sess.Recv[bool]{})))
+	if send == nil {
+		t.Fatal("expected a pending handoff")
+	}
+	_, ack, err := sess.Advance(sender, send)
+	if err != nil || ack == nil {
+		t.Fatalf("handoff returned (%p, %v), want a pending acknowledgment", ack, err)
+	}
+	if send.TryDiscard() {
+		t.Fatal("successful send left its suspension live")
 	}
 
-	ep, _ := sess.New()
-	_, _, err := sess.Advance(ep, susp)
-	if err != nil {
-		t.Fatalf("first Advance error: %v", err)
+	_, retry, err := sess.Advance(sender, ack)
+	if !iox.IsWouldBlock(err) || retry != ack {
+		t.Fatalf("empty receive returned (%p, %v), want the same suspension and backpressure", retry, err)
+	}
+	if !retry.TryDiscard() {
+		t.Fatal("blocked receive consumed its suspension")
 	}
 
-	// Second Advance on same suspension should panic (affine)
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatal("expected panic on double resume")
-		}
-		msg, ok := r.(string)
-		if !ok || msg != "kont: suspension resumed twice" {
-			t.Fatalf("unexpected panic: %v", r)
-		}
-	}()
-	sess.Advance(ep, susp)
+	// Abandoning the wait leaves the handoff in the receiver's queue.
+	got := advanceOne(t, receiver, kont.ExprPerform(sess.Recv[*sess.Endpoint]{}))
+	if got != endpoint {
+		t.Fatalf("received endpoint %p, want %p", got, endpoint)
+	}
+	requireEmptyPayloadQueue(t, receiver)
+	advanceOne(t, got, kont.ExprPerform(sess.Close{}))
+	advanceOne(t, peer, kont.ExprPerform(sess.Close{}))
 }

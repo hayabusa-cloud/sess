@@ -15,15 +15,15 @@ func Step[R any](protocol kont.Expr[R]) (R, *kont.Suspension[R]) {
 	return kont.StepExpr(protocol)
 }
 
-// Advance dispatches the suspended session operation on the endpoint.
-// DispatchSession is non-blocking: returns iox.ErrWouldBlock when the
-// bounded SPSC queue cannot make progress (the I/O boundary).
+// Advance tries one session operation on ep without waiting for the peer.
+// Give the live suspension one owner and serialize attempts with discard.
 //
-// On success (nil error), the suspension is consumed and the protocol
-// advances to the next effect or completion.
-// On iox.ErrWouldBlock, the suspension is unconsumed and may be retried
-// after the peer makes progress. Give the live suspension one owner and
-// serialize attempts with discard. A queue action takes effect before Resume.
+// On iox.ErrWouldBlock, Advance returns the same live suspension for retry
+// after peer progress. On success, it consumes the suspension and returns
+// the next suspension or the final result with a nil error.
+//
+// Never pass a resumed or discarded suspension to Advance. Dispatch can
+// change the queue before [kont.Suspension.Resume] detects the second use.
 func Advance[R any](ep *Endpoint, susp *kont.Suspension[R]) (R, *kont.Suspension[R], error) {
 	sop, ok := susp.Op().(sessionDispatcher)
 	if !ok {

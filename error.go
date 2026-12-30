@@ -255,8 +255,8 @@ func (rightFrame[E, R]) Unwind(v kont.Erased) (kont.Erased, kont.Frame) {
 // AdvanceError tries one suspended operation on the endpoint. On
 // [iox.ErrWouldBlock] it returns the same suspension for retry. A successful
 // step may yield another operation. Read the [kont.Either] only when the
-// returned suspension is nil. As with [Advance], one owner serializes
-// attempts with discard.
+// returned suspension is nil. Follow the ownership rules of [Advance].
+// Reusing a consumed suspension can repeat a queue action or error callback.
 //
 // AdvanceError passes a fresh [kont.ErrorContext] to the suspended error
 // operation. [kont.Catch] runs its body and any recovery within this

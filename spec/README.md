@@ -32,7 +32,10 @@ TLC checks four properties.
   step. This assumes the owners retry and callbacks return.
 
 The model treats queue operations as atomic and identifies each suspension
-by role and position. Go tests check suspension identity on retry for
+by role and position. Each owner can dispatch only its current live
+suspension. A [Go test](../step_test.go#L378) checks that a successful
+send consumes its suspension and a blocked receive leaves its suspension
+available for discard. Other tests check suspension identity on retry for
 [receives](../step_test.go#L201), [sends](../step_test.go#L258) and
 [selections](../step_test.go#L309).
 

@@ -6,6 +6,24 @@ Sketch both sides of one exchange, including each exit. Go checks each operation
 - Use `RecvBind` to decide locally from a payload. If the peer needs a branch label, pair `SelectLThen` or `SelectRThen` with `OfferBranch`. Each queue preserves its own order, so completion alone cannot establish that both sequences match.
 - Agree on the number of iterations or send a choice to end the loop. `Close` retires the local endpoint. A peer waiting in `Recv` still needs a message.
 
+## Check the order before dispatch
+
+The sender chooses a branch. On the left it sends a Boolean. On the right it sends no payload. The receiver starts with `Offer` and returns the received bit on the left or `false` on the right.
+
+| Scripted peer | Expected receiver operations | Answer |
+|---|---|---|
+| `SelectL`, `Send(true)`, `Close` | `Offer`, `Recv[bool]`, `Close` | `true` |
+| `SelectL`, `Send(false)`, `Close` | `Offer`, `Recv[bool]`, `Close` | `false` |
+| `SelectR`, `Close` | `Offer`, `Close` | `false` |
+
+The [example](../protocol_test.go#L15) starts a fresh receiver for each script. Check `h.Op()` before each `sess.Advance` and verify the answer after `Close`. The last two scripts return the same answer. Only one should receive a payload.
+
+The [sender test](../protocol_test.go#L59) expects the first script. Swapping `SelectL` and `Send(true)` can produce the same answers because choices and payloads use separate queues. The test rejects the early send before either action commits. If `Send(false)` follows a successful `SelectL`, discarding the send leaves the left choice queued.
+
+The operations in these scripts support `==`. Comparing two `h.Op()` values can panic for [sends carrying byte slices](../step_test.go#L258). For `Send[any]`, assert the operation type and the payload's `[]byte` type, then use `bytes.Equal`.
+
+The driver owns the pending suspension. [Retry the same handle](advance.md) after a refusal or discard it once if the script fails. Discard leaves [earlier transfers](ownership.md) intact.
+
 ## Choose a runner
 
 `Run` and `RunExpr` drive both peers on the calling goroutine. Keep callbacks short and let them return so the other role can run. Use `Exec` or `ExecExpr` for one endpoint when the other can make progress independently. [Step the role](advance.md) when your application schedules both.
@@ -53,5 +71,5 @@ To return `R` directly on an existing endpoint, use `sess.ExecErrorExpr[E](ep, s
 [Compare an accepted request with a rejected one](../example_test.go#L72) and [check both branches](../session_test.go#L184).
 
 ```sh
-GOWORK=off go test -timeout=120s -run '^(ExampleRun|ExampleRunExpr|ExampleRunErrorExpr|ExampleResult|TestResult.*|ExampleLocal|TestLocalRaiseAndRecovery|TestPairedRunners.*|TestSelectOfferLeft|TestSelectOfferRight|TestLoop(Counter|StepAnswer)|TestErrorRunnersNilThrow|TestErrorRunnersNormalNil|Test(Exec|Run)Error(Expr)?CatchRecovery|TestErrorRunnerLocalAnswer|TestExecErrorExpr(CatchAnswer|ReifiedLocalAnswer))$' -v .
+GOWORK=off go test -timeout=120s -run '^(ExampleStep_protocol|TestProtocolOrder|ExampleRun|ExampleRunExpr|ExampleRunErrorExpr|ExampleResult|TestResult.*|ExampleLocal|TestLocalRaiseAndRecovery|TestPairedRunners.*|TestSelectOfferLeft|TestSelectOfferRight|TestLoop(Counter|StepAnswer)|TestErrorRunnersNilThrow|TestErrorRunnersNormalNil|Test(Exec|Run)Error(Expr)?CatchRecovery|TestErrorRunnerLocalAnswer|TestExecErrorExpr(CatchAnswer|ReifiedLocalAnswer))$' -v .
 ```
