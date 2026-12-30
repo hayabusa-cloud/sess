@@ -192,12 +192,38 @@ func TestPairedRunnersDiscardOnStartupPanic(t *testing.T) {
 }
 
 func TestPairedRunnersDiscardAfterProgress(t *testing.T) {
-	// The first send commits. The second is pending when the peer fails.
-	suffix := sess.Reify(kont.Perform(sess.Recv[int]{}))
-	first := sess.ExprSendThen(1, sess.ExprSendThen(2, suffix))
-	result := sess.RunErrorExpr[string](first, kont.ExprThrowError[string, int]("stop"))
-	requireFailure(t, result, "stop", sess.Discarded, sess.Failed)
-	requireDiscardedSuffix(t, suffix)
+	for _, tc := range []struct {
+		name string
+		run  func(kont.Expr[int], kont.Expr[int]) sess.Result[string, int, int]
+	}{
+		{"RunError", func(a, b kont.Expr[int]) sess.Result[string, int, int] {
+			return sess.RunError[string](sess.Reflect(a), sess.Reflect(b))
+		}},
+		{"RunErrorExpr", sess.RunErrorExpr[string, int, int]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// In either order the receiver gets one message before the sender
+			// throws. Only its new suspension owns the reified suffix.
+			roles := func() (sender, receiver, suffix kont.Expr[int]) {
+				sender = sess.ExprSendThen(1, kont.ExprThrowError[string, int]("stop"))
+				suffix = sess.Reify(kont.Perform(sess.Recv[int]{}))
+				receiver = sess.ExprRecvBind(func(n int) kont.Expr[int] {
+					if n != 1 {
+						t.Fatalf("received %d, want 1", n)
+					}
+					return sess.ExprSendThen(2, suffix)
+				})
+				return sender, receiver, suffix
+			}
+			send, recv, suffix := roles()
+			requireFailure(t, tc.run(send, recv), "stop", sess.Failed, sess.Discarded)
+			requireDiscardedSuffix(t, suffix)
+
+			send, recv, suffix = roles()
+			requireFailure(t, tc.run(recv, send), "stop", sess.Discarded, sess.Failed)
+			requireDiscardedSuffix(t, suffix)
+		})
+	}
 }
 
 func requireDiscardedSuffix(t *testing.T, suffix kont.Expr[int]) {
