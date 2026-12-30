@@ -429,7 +429,7 @@ func TestAdvanceErrorUnhandledPanics(t *testing.T) {
 	if susp == nil {
 		t.Fatal("expected suspension")
 	}
-
+	defer susp.Discard()
 	ep, _ := sess.New()
 	defer func() {
 		r := recover()
