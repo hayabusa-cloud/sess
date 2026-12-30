@@ -57,7 +57,9 @@ fmt.Println(a, b) // 42 42
 | Run one role on an existing endpoint | `sess.Exec` | `sess.ExecExpr` |
 | Let a driver schedule individual operations | `kont.Step` → `sess.Advance` | `sess.Step` → `sess.Advance` |
 
-The paired runners give each role a turn and back off when neither can advance. Let callbacks return promptly so the other role can run. A single-endpoint runner may wait for its peer, so make sure the peer can run independently.
+Paired runners alternate turns. A role can still read queued messages after its peer returns. If every remaining role waits on a queue for a full round without progress, the runner panics. For example, neither role can proceed if both start with a receive.
+
+Keep callbacks short so the other role gets a turn. With a single-endpoint runner, make sure the peer can progress independently.
 
 ### Stepping
 
@@ -157,7 +159,9 @@ A draft becomes current only when it enters the printer’s inbox. The editor ca
 
 ### Error handling
 
-`RunError` and `RunErrorExpr` stop when either role finishes with `Left`. A matching uncaught `Throw` or a custom error operation can produce that result.
+Use [`sess.Local[E, A]`](local_test.go#L16) for a fallible operation within a role. Its `Eval` function returns `Right` to resume the role with a value of type `A` or `Left` to raise an error of type `E`.
+
+`RunError` and `RunErrorExpr` stop at the first final `Left`. An uncaught error of the expected type or a custom error operation can produce that result.
 
 **Check `thrown` first.** If it is nil, both roles succeeded. Otherwise, `*thrown` holds the cause. If the peer was still waiting, the runner discarded its suspension. The peer’s zero-value `Either` also reports `Left`.
 
@@ -208,7 +212,7 @@ The caller coordinates access to endpoints. The transport omits checks for concu
 - **Protocol order.** Go type-checks each operation locally. Match each send with a receive and each selection with an offer on every branch. Payloads and choices travel in separate queues, so both roles can finish even if they disagree on the order of those actions.
 - **Payloads.** For `Recv[T]`, the queued value `v` must satisfy `v.(T)`. A `Send[any]` carrying a `[]byte` works with `Recv[[]byte]`, even for a typed nil slice. A nil interface such as `any(nil)` has no dynamic type.
 - **Ownership.** Give each endpoint and live suspension one owner at a time. To abandon a pending operation, call `Discard` once, with no retry in progress. Earlier transfers remain in effect. [Shared storage and delegation](agents/ownership.md)
-- **Close.** Retire an endpoint after `Close`. Closing is local and leaves a peer’s pending receive waiting. Send an explicit end marker if the peer needs one.
+- **Close.** Retire an endpoint after `Close`. Closing is local. A pending receive still needs a message. Send an explicit end marker if the peer needs one.
 - **Reuse.** Build [fresh roles](step_test.go#L18) for each run with fused Expr constructors such as `ExprSendThen`, including any shared suffix. Copies of a pending `Reify` result share a single invocation.
 
 ## API

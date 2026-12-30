@@ -14,7 +14,9 @@ For typed errors, begin with `sess.StepError[E](expr)` or `sess.StepError[E](ses
 
 ## Custom error operations
 
-A custom `DispatchError` can return `(reply, true)` to continue or `(answer, false)` to finish with a `kont.Either[E, R]`. A nil answer means `Left` of the zero value of `E`. Setting `HasErr` takes precedence over either return.
+Use [`sess.Local[E, A]`](../local_test.go#L16) when the operation can supply a reply of type `A` or raise an error of type `E`. `StepError` exposes the request. `AdvanceError` calls `Eval` once. A `Right` resumes the continuation, which can [return a different type](../local_test.go#L45). A `Left` raises the error.
+
+Implement `DispatchError` directly when the operation needs the error context or can end the role early. Return `(reply, true)` to resume with `A`. Return `(answer, false)` to finish with a `kont.Either[E, R]`, where `R` is the result type of the computation being handled. A nil answer means `Left` of the zero value of `E`. Setting `HasErr` takes precedence over either return.
 
 `AdvanceError`, `RunError` and `RunErrorExpr` give each error operation a fresh `kont.ErrorContext`. `ExecError` and `ExecErrorExpr` share one context per call. Keep state needed across operations in the role.
 
@@ -27,5 +29,5 @@ If permission depends on earlier events, import `code.hybscloud.com/cove/step`. 
 Serialize attempts and discard. To abandon a live suspension, call `h.Discard()` once. A queue operation takes effect before resumption. Discarding a successor leaves earlier transfers intact.
 
 ```sh
-GOWORK=off go test -timeout=120s -run '^(ExampleAdvance|ExampleAdvance_backpressure|ExampleAdvanceError|TestAdvanceAffine|TestAdvanceErrorWouldBlock|TestStepErrorThrow|TestErrorContextLifetime)$' -v .
+GOWORK=off go test -timeout=120s -run '^(ExampleAdvance|ExampleAdvance_backpressure|ExampleAdvanceError|TestAdvanceAffine|TestAdvanceErrorWouldBlock|TestStepErrorThrow|TestErrorContextLifetime|TestLocalReplyAcrossRoleTypes|TestLocalNilReply)$' -v .
 ```

@@ -57,7 +57,9 @@ fmt.Println(a, b) // 42 42
 | Ejecutar un rol en un extremo existente | `sess.Exec` | `sess.ExecExpr` |
 | Dejar que el controlador programe cada operación | `kont.Step` → `sess.Advance` | `sess.Step` → `sess.Advance` |
 
-Cuando los roles se ejecutan juntos, el ejecutor alterna entre ambos y espera antes de reintentar si ninguno puede avanzar. Procura que los callbacks cedan pronto el control para que el otro rol pueda ejecutarse. Al ejecutar un solo extremo, es posible que debas esperar al otro. Asegúrate de que este pueda avanzar de forma independiente.
+El ejecutor alterna entre los dos roles. Un rol puede seguir leyendo los mensajes en cola cuando el otro ya ha terminado. Si todos los roles pendientes pasan una ronda completa esperando en una cola sin avanzar, el ejecutor provoca un `panic`. Por ejemplo, si ambos empiezan esperando un mensaje, ninguno puede avanzar.
+
+Procura que los callbacks devuelvan el control enseguida para que el otro rol pueda ejecutarse. Al ejecutar un solo extremo, asegúrate de que el otro pueda avanzar de forma independiente.
 
 ### Ejecución paso a paso
 
@@ -157,7 +159,9 @@ Un borrador solo sustituye al anterior cuando entra en la cola de la impresora. 
 
 ### Gestión de errores
 
-`RunError` y `RunErrorExpr` se detienen cuando uno de los roles termina con `Left`. Este resultado puede proceder de un `Throw` del tipo esperado que quede sin capturar o de una operación de error personalizada.
+Usa [`sess.Local[E, A]`](local_test.go#L16) para una operación que pueda fallar dentro de un rol. Su función `Eval` devuelve `Right` para reanudar el rol con un valor de tipo `A` o `Left` para lanzar un error de tipo `E`.
+
+`RunError` y `RunErrorExpr` se detienen en cuanto un rol termina con `Left`. Este resultado puede proceder de un error del tipo esperado que quede sin capturar o de una operación de error personalizada.
 
 **Comprueba primero `thrown`.** Si el puntero es nil, ambos roles terminaron con éxito. En caso contrario, `*thrown` contiene la causa. Si el otro rol seguía esperando, el ejecutor descartó su suspensión. El valor cero de `Either` que recibe ese rol también indica `Left`.
 
@@ -208,7 +212,7 @@ Quien llama a la API coordina el acceso a los extremos. El transporte omite las 
 - **Orden del protocolo.** Go comprueba los tipos de cada operación por separado. En cada rama, empareja cada envío con una recepción y cada elección con la operación que la recibe. Los datos y las elecciones viajan en colas distintas, de modo que ambos roles pueden terminar aunque discrepen en el orden de las operaciones.
 - **Datos.** Para `Recv[T]`, el valor `v` de la cola debe satisfacer la aserción de tipo `v.(T)`. Un `Send[any]` que envía un `[]byte` es compatible con `Recv[[]byte]`, incluso si el slice es nil y conserva su tipo. Una interfaz nil como `any(nil)` carece de tipo dinámico.
 - **Propiedad.** Asigna a cada extremo y a cada suspensión activa un solo propietario a la vez. Para abandonar una operación pendiente, llama a `Discard` una sola vez cuando no haya ningún reintento en curso. Las transferencias ya realizadas se mantienen. [Almacenamiento compartido y delegación](agents/ownership.md)
-- **Cierre.** Deja de usar el extremo después de `Close`. El cierre es local y una recepción pendiente en el otro extremo seguirá esperando. Envía una marca de fin explícita si el receptor la necesita.
+- **Cierre.** Deja de usar el extremo después de `Close`. El cierre es local. Una recepción pendiente sigue necesitando un mensaje. Envía una marca de fin explícita si el receptor la necesita.
 - **Reutilización.** Si usas constructores fusionados de Expr como `ExprSendThen`, [vuelve a construir los roles](step_test.go#L18) en cada ejecución, incluidos los tramos finales compartidos. Las copias de un resultado pendiente de `Reify` comparten una sola invocación.
 
 ## API

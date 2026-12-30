@@ -93,15 +93,17 @@ func (h sessionErrorHandler[E]) Dispatch(op kont.Operation) (kont.Resumed, bool)
 // It waits on [iox.ErrWouldBlock] using [iox.Backoff] on the calling goroutine.
 //
 // A normal return produces Right. A matching [kont.Throw] produces Left.
+// Use [Local] to supply a typed reply or raise an error at dispatch.
 // As in [kont.RunError], a [kont.Shift] or [kont.Suspend] callback that
 // ends the role without calling its continuation must return a final
 // [kont.Either] or nil for Right of the zero value of R. Any other answer
 // panics. For a callback that returns R directly, see [ExecErrorExpr].
 //
 // Matching error operations share one [kont.ErrorContext] per run.
-// A custom DispatchError may finish with (answer, false), where answer is
-// a [kont.Either] or nil for its zero value (Left). A raised error takes
-// precedence. The runner leaves the context as the operation set it.
+// A custom DispatchError returns (reply, true) to resume the operation
+// or (answer, false) to finish the role. The answer must be a
+// [kont.Either][E, R] or nil for its zero value (Left). A raised error
+// takes precedence. The runner leaves the context as the operation set it.
 func ExecError[E, R any](ep *Endpoint, protocol kont.Eff[R]) kont.Either[E, R] {
 	h := newErrorHandler[E](ep)
 	defer h.release()
@@ -149,15 +151,15 @@ func ExecErrorExpr[E, R any](ep *Endpoint, protocol kont.Expr[R]) kont.Either[E,
 // that role's local value. Inside [kont.CatchError], the body and recovery
 // follow the answer rules of [kont.RunError].
 // Each matching error operation gets a fresh [kont.ErrorContext].
-// Check the third result before reading either role's result.
+// Check the third result before reading either role's result. As in
+// [RunErrorExpr], it panics on a queue deadlock.
 func RunError[E, A, B any](a kont.Eff[A], b kont.Eff[B]) (kont.Either[E, A], kont.Either[E, B], *E) {
 	return RunErrorExpr[E](Reify(a), Reify(b))
 }
 
 // RunErrorExpr runs both protocols on a fresh endpoint pair. The calling
-// goroutine drives both roles, using [iox.Backoff] when neither can progress.
-// It uses [AdvanceError] for each step, so each matching error operation
-// gets a fresh [kont.ErrorContext].
+// goroutine drives both roles. As in [AdvanceError], each matching error
+// operation gets a fresh [kont.ErrorContext].
 //
 // The first role to finish with Left ends the session. The third result
 // points to that error, even if its value is zero. A nil pointer means
@@ -167,53 +169,46 @@ func RunError[E, A, B any](a kont.Eff[A], b kont.Eff[B]) (kont.Either[E, A], kon
 // already finished keeps its Right result. If the peer is still pending,
 // the runner discards its suspension and returns the zero [kont.Either]
 // for that peer. This value also reports Left.
+//
+// A final Right ends only that role. Its peer can still use queued messages.
+// As in [RunExpr], RunErrorExpr panics if every unfinished role waits
+// on a queue for a full round without progress.
 func RunErrorExpr[E, A, B any](a kont.Expr[A], b kont.Expr[B]) (kont.Either[E, A], kont.Either[E, B], *E) {
 	epA, epB := New()
 	resultA, suspA := StepError[E, A](a)
 	resultB, suspB := StepError[E, B](b)
 
-	defer func() {
-		if suspA != nil {
-			suspA.Discard()
-		}
-		if suspB != nil {
-			suspB.Discard()
-		}
-	}()
+	defer func() { discardPair(suspA, suspB) }()
 
 	var bo iox.Backoff
 	for suspA != nil || suspB != nil {
-		progress := false
+		var pass pairPass
 		if suspA != nil {
 			var err error
-			resultA, suspA, err = AdvanceError[E](epA, suspA)
-			if err != nil {
-				requireWouldBlock(err)
-			} else {
+			resultA, suspA, err = advanceError(epA, suspA, &pass)
+			if err == nil {
 				if suspA == nil && resultA.IsLeft() {
 					errVal, _ := resultA.GetLeft()
 					return resultA, resultB, &errVal
 				}
-				progress = true
+				pass.progress = true
 			}
 		}
 		if suspB != nil {
 			var err error
-			resultB, suspB, err = AdvanceError[E](epB, suspB)
-			if err != nil {
-				requireWouldBlock(err)
-			} else {
+			resultB, suspB, err = advanceError(epB, suspB, &pass)
+			if err == nil {
 				if suspB == nil && resultB.IsLeft() {
 					errVal, _ := resultB.GetLeft()
 					return resultA, resultB, &errVal
 				}
-				progress = true
+				pass.progress = true
 			}
 		}
-		if !progress {
-			bo.Wait()
-		} else {
+		if pass.progress {
 			bo.Reset()
+		} else {
+			pass.wait(&bo, suspA == nil, suspB == nil)
 		}
 	}
 	return resultA, resultB, nil
@@ -246,11 +241,18 @@ func (rightFrame[E, R]) Unwind(v kont.Erased) (kont.Erased, kont.Frame) {
 // error operation receives a fresh [kont.ErrorContext]. As with [Advance],
 // one owner serializes attempts with discard.
 func AdvanceError[E, R any](ep *Endpoint, susp *kont.Suspension[kont.Either[E, R]]) (kont.Either[E, R], *kont.Suspension[kont.Either[E, R]], error) {
+	return advanceError(ep, susp, nil)
+}
+
+func advanceError[E, R any](ep *Endpoint, susp *kont.Suspension[kont.Either[E, R]], pass *pairPass) (kont.Either[E, R], *kont.Suspension[kont.Either[E, R]], error) {
 	// Session ops: non-blocking dispatch
 	op := susp.Op()
 	if sop, ok := op.(sessionDispatcher); ok {
 		v, err := sop.DispatchSession(&ep.ctx)
 		if err != nil {
+			if pass != nil {
+				pass.refused(v, err)
+			}
 			var zero kont.Either[E, R]
 			return zero, susp, err
 		}

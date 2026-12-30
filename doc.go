@@ -22,8 +22,11 @@
 // # Execution
 //
 // [Run] and [RunExpr] create a pair and drive both roles on the calling
-// goroutine. They back off when neither advances. [Exec] and [ExecExpr]
-// drive one endpoint of an existing pair and can wait for its peer.
+// goroutine. Once one role finishes, its peer can drain queued messages.
+// The runner panics if every unfinished role waits on a queue for a full
+// round without progress. For example, two initial receives cannot make
+// progress. [Exec] and [ExecExpr] drive one endpoint and can wait for
+// an independent peer.
 //
 // To schedule a role yourself, call [code.hybscloud.com/kont.Step] for
 // Cont or [Step] for Expr. A nil suspension means the result is final.
@@ -49,9 +52,13 @@
 //
 // # Errors
 //
-// For typed errors, use [StepError] with an Expr role or [Reify] a Cont
-// role first. [AdvanceError] returns Left for a matching uncaught throw.
-// A custom error operation can also finish a role with Left or Right.
+// Use [Local] for a fallible operation within a role. Right resumes the
+// role with the reply. Left raises a typed error. A custom DispatchError
+// can also finish the role with a final Left or Right.
+//
+// To schedule these operations, use [StepError] with an Expr role or
+// [Reify] a Cont role first. [AdvanceError] returns a final Left for a
+// matching uncaught throw.
 //
 // [RunError] and [RunErrorExpr] stop at the first final Left. Check the
 // third result first. A non-nil pointer holds the error, even when the

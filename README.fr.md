@@ -57,7 +57,9 @@ fmt.Println(a, b) // 42 42
 | Exécuter un rôle sur une extrémité existante | `sess.Exec` | `sess.ExecExpr` |
 | Laisser le pilote planifier chaque opération | `kont.Step` → `sess.Advance` | `sess.Step` → `sess.Advance` |
 
-Lorsque les deux rôles s’exécutent ensemble, le moteur leur donne la main à tour de rôle et attend avant de réessayer si aucun ne peut avancer. Les fonctions de rappel doivent rendre la main rapidement pour que l’autre rôle puisse s’exécuter. Un rôle exécuté seul peut devoir attendre son pair. Veillez à ce que ce dernier puisse progresser indépendamment.
+Le moteur fait alterner les deux rôles. Un rôle peut encore lire les messages en file d’attente après la fin de son pair. Si tous les rôles encore actifs restent bloqués sur une file pendant un tour complet sans progresser, le moteur déclenche un `panic`. Par exemple, si les deux rôles commencent par attendre un message, aucun ne peut avancer.
+
+Les fonctions de rappel doivent rendre la main rapidement pour que l’autre rôle puisse s’exécuter. Si vous exécutez un seul rôle, veillez à ce que son pair puisse progresser indépendamment.
 
 ### Exécution pas à pas
 
@@ -157,7 +159,9 @@ Une nouvelle version ne remplace la précédente qu’à son entrée dans la fil
 
 ### Gestion des erreurs
 
-`RunError` et `RunErrorExpr` s’arrêtent dès qu’un rôle se termine avec `Left`. Ce résultat peut provenir d’un `Throw` non intercepté du type attendu ou d’une opération d’erreur personnalisée.
+Utilisez [`sess.Local[E, A]`](local_test.go#L16) pour une opération susceptible d’échouer au sein d’un rôle. Sa fonction `Eval` renvoie `Right` pour reprendre le rôle avec une valeur de type `A` ou `Left` pour lever une erreur de type `E`.
+
+`RunError` et `RunErrorExpr` s’arrêtent dès qu’un rôle se termine avec `Left`. Ce résultat peut provenir d’une erreur non interceptée du type attendu ou d’une opération d’erreur personnalisée.
 
 **Vérifiez d’abord `thrown`.** Si le pointeur vaut nil, les deux rôles ont réussi. Sinon, `*thrown` contient la cause de l’arrêt. Si l’autre rôle attendait encore, le moteur a abandonné sa suspension. La valeur zéro de `Either` renvoyée pour ce rôle indique elle aussi `Left`.
 
@@ -208,7 +212,7 @@ Le code appelant coordonne l’accès aux extrémités. Le transport ne vérifie
 - **Ordre des opérations.** Go vérifie les types de chaque opération séparément. Dans chaque branche, faites correspondre à chaque envoi une réception et à chaque choix l’opération qui le reçoit. Les données et les choix circulent dans des files distinctes, si bien que les deux rôles peuvent se terminer même si l’ordre de leurs actions diverge.
 - **Données.** Pour `Recv[T]`, l’assertion de type `v.(T)` doit réussir sur la valeur `v` de la file. Un `Send[any]` qui transporte un `[]byte` est compatible avec `Recv[[]byte]`, même si cette tranche typée vaut nil. Une interface nil telle que `any(nil)` n’a pas de type dynamique.
 - **Propriété.** N’attribuez qu’un propriétaire à la fois à chaque extrémité et à chaque suspension active. Pour abandonner une opération en attente, appelez `Discard` une seule fois, sans autre tentative en cours. Les transferts déjà réalisés restent acquis. [Mémoire partagée et délégation](agents/ownership.md)
-- **Fermeture.** Cessez d’utiliser une extrémité après `Close`. La fermeture est locale et le pair qui attend un message continue d’attendre. Si le pair doit connaître la fin des données, envoyez un marqueur explicite.
+- **Fermeture.** Cessez d’utiliser une extrémité après `Close`. La fermeture est locale. Une réception en attente nécessite toujours un message. Si le pair doit connaître la fin des données, envoyez un marqueur explicite.
 - **Réutilisation.** Avec les constructeurs fusionnés d’Expr tels que `ExprSendThen`, [reconstruisez les rôles](step_test.go#L18) pour chaque exécution, y compris les parties finales communes. Les copies d’un résultat en attente de `Reify` partagent une seule invocation.
 
 ## API
