@@ -28,7 +28,7 @@ type Send[T any] struct {
 func (s Send[T]) DispatchSession(ctx *sessionContext) (kont.Resumed, error) {
 	value := any(s.Value)
 	if err := ctx.sendQ.Enqueue(&value); err != nil {
-		return nil, err
+		return queueWait{}, err
 	}
 	return struct{}{}, nil
 }
@@ -44,7 +44,7 @@ type Recv[T any] struct {
 func (Recv[T]) DispatchSession(ctx *sessionContext) (kont.Resumed, error) {
 	v, err := ctx.recvQ.Dequeue()
 	if err != nil {
-		return nil, err
+		return queueWait{}, err
 	}
 	_ = v.(T) // Check the receive type and reuse the queued interface value.
 	return v, nil
@@ -90,7 +90,7 @@ type SelectL struct {
 // Non-blocking: returns iox.ErrWouldBlock if the choice queue is full.
 func (SelectL) DispatchSession(ctx *sessionContext) (kont.Resumed, error) {
 	if err := ctx.signalQ.Enqueue(&signalLeft); err != nil {
-		return nil, err
+		return queueWait{}, err
 	}
 	return struct{}{}, nil
 }
@@ -105,7 +105,7 @@ type SelectR struct {
 // Non-blocking: returns iox.ErrWouldBlock if the choice queue is full.
 func (SelectR) DispatchSession(ctx *sessionContext) (kont.Resumed, error) {
 	if err := ctx.signalQ.Enqueue(&signalRight); err != nil {
-		return nil, err
+		return queueWait{}, err
 	}
 	return struct{}{}, nil
 }
@@ -122,7 +122,7 @@ type Offer struct {
 func (Offer) DispatchSession(ctx *sessionContext) (kont.Resumed, error) {
 	v, err := ctx.awaitQ.Dequeue()
 	if err != nil {
-		return nil, err
+		return queueWait{}, err
 	}
 	if v {
 		return offerLeft, nil

@@ -8,10 +8,13 @@ import (
 	"code.hybscloud.com/kont"
 )
 
-// Loop runs a recursive session protocol (Cont-world).
-// step returns Left(nextState) to continue or Right(result) to finish.
-// Stack-safe: delegates recursion to ExprLoop's iterative trampoline via
-// Reify/Reflect, avoiding Go stack growth on deep pure Left chains.
+// Loop repeats step from initial without growing the Go stack.
+// Left supplies the next state. Right ends the loop and passes its
+// result to the rest of the role.
+//
+// Loop calls [Reify] on each step. A [kont.Shift] or [kont.Suspend]
+// callback that skips the rest of a step supplies a [kont.Either][S, A].
+// A bare nil starts another iteration with the zero value of S.
 func Loop[S, A any](initial S, step func(S) kont.Eff[kont.Either[S, A]]) kont.Eff[A] {
 	return kont.Suspend(func(k func(A) kont.Resumed) kont.Resumed {
 		loopExpr := ExprLoop[S, A](initial, func(s S) kont.Expr[kont.Either[S, A]] {

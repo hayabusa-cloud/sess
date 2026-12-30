@@ -869,35 +869,49 @@ func TestErrorRunnersNilThrow(t *testing.T) {
 }
 
 func TestAdvanceErrorCatchStepping(t *testing.T) {
-	// Stepping through Catch that succeeds — non-throw error dispatch in AdvanceError
-	body := kont.Pure[string]("ok")
-	caught := kont.CatchError[string](body, func(e string) kont.Eff[string] {
-		return kont.Pure("caught: " + e)
+	caught := kont.CatchError(kont.Pure("ok"), func(reason string) kont.Eff[string] {
+		return kont.Pure("caught: " + reason)
 	})
-	protocol := sess.Reify(caught) // Cont → Expr for stepping
-
-	result, susp := sess.StepError[string, string](protocol)
-	if susp == nil {
-		t.Fatalf("expected suspension for Catch, got result %v", result)
+	_, pending := sess.StepError[string](sess.Reify(caught))
+	if pending == nil {
+		t.Fatal("expected a pending Catch")
 	}
-
 	ep, _ := sess.New()
-	result, susp, err := sess.AdvanceError[string](ep, susp)
-	if err != nil {
-		t.Fatalf("AdvanceError error: %v", err)
+	got, next, err := sess.AdvanceError(ep, pending)
+	if err != nil || next != nil || got != kont.Right[string]("ok") {
+		t.Fatalf("AdvanceError = (%v, %p, %v), want (Right(ok), nil, nil)", got, next, err)
 	}
-	// Catch succeeded (body didn't throw), should get Right("ok")
-	for susp != nil {
-		result, susp, err = sess.AdvanceError[string](ep, susp)
-		if err != nil {
-			t.Fatalf("AdvanceError error: %v", err)
+}
+
+func TestAdvanceErrorCatchContexts(t *testing.T) {
+	read := &observeError{answer: 1, resume: true}
+	fail := &observeError{answer: kont.Left[string, int]("missing")}
+	retry := &observeError{answer: 2, resume: true}
+	done := &observeError{answer: kont.Right[string](42)}
+	body := kont.Then(kont.Perform(read), kont.Perform(fail))
+	caught := kont.CatchError(body, func(reason string) kont.Eff[int] {
+		if reason != "missing" {
+			t.Fatalf("caught %q, want missing", reason)
 		}
+		return kont.Then(kont.Perform(retry), kont.Perform(done))
+	})
+	role := kont.Map(caught, func(n int) string { return fmt.Sprint(n) })
+	_, pending := sess.StepError[string](sess.Reify(role))
+	if pending == nil || read.ctx != nil {
+		t.Fatal("expected Catch to be pending before the body ran")
 	}
-	if !result.IsRight() {
-		t.Fatalf("expected Right, got Left")
+	if _, ok := pending.Op().(kont.Catch[string, int]); !ok {
+		t.Fatalf("StepError yielded %T, want Catch[string, int]", pending.Op())
 	}
-	rv, _ := result.GetRight()
-	if rv != "ok" {
-		t.Fatalf("got %q, want %q", rv, "ok")
+	ep, _ := sess.New()
+	got, next, err := sess.AdvanceError(ep, pending)
+	if err != nil || next != nil || got != kont.Right[string]("42") {
+		t.Fatalf("AdvanceError = (%v, %p, %v), want (Right(42), nil, nil)", got, next, err)
+	}
+	if read.ctx == nil || read.ctx != fail.ctx {
+		t.Fatalf("body contexts = %p and %p, want one shared context", read.ctx, fail.ctx)
+	}
+	if retry.ctx == nil || retry.ctx != done.ctx || retry.ctx == read.ctx {
+		t.Fatalf("recovery contexts = %p and %p, want one context distinct from %p", retry.ctx, done.ctx, read.ctx)
 	}
 }

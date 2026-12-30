@@ -6,7 +6,7 @@ with five payloads. The sender repeats `SelectL` and `Send` five times, then
 ends the stream with `SelectR`. The receiver calls `Offer` for each choice
 and `Recv` on each left branch.
 
-The [choice and data queues](../session.go#L116-L119) each hold
+The [choice and data queues](../session.go#L120-L123) each hold
 [four items](../session.go#L17). If the sender runs alone, both queues fill.
 On the fifth `SelectL`, `Advance` returns `iox.ErrWouldBlock` and the same
 suspension. One `Offer` frees a choice slot, so the retry succeeds. The

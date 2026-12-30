@@ -33,6 +33,10 @@ type sessionDispatcher interface {
 	DispatchSession(ctx *sessionContext) (kont.Resumed, error)
 }
 
+// On a failed queue attempt, the otherwise unused reply carries queueWait.
+// Only the peer can enable a retry. ErrWouldBlock alone does not imply this.
+type queueWait struct{}
+
 // sessionHandler implements kont.Handler for session effects.
 // Waits on iox.ErrWouldBlock, converting non-blocking dispatch
 // into blocking evaluation for Exec/ExecExpr.
