@@ -28,14 +28,13 @@ func ExampleLocal() {
 			return sess.SendThen(price, sess.CloseDone("quoted"))
 		})
 		buyer := sess.RecvBind(sess.CloseDone[int])
-		value, status, cause := sess.RunError[string](buyer, seller)
-		if cause != nil {
-			fmt.Println(item, *cause)
+		pair := sess.RunError[string](buyer, seller)
+		if cause, failed := pair.Cause(); failed {
+			fmt.Println(item, cause)
 			continue
 		}
-		price, _ := value.GetRight()
-		result, _ := status.GetRight()
-		fmt.Println(item, price, result)
+		price, status, _ := pair.Values()
+		fmt.Println(item, price, status)
 	}
 	// Output:
 	// tea 3 quoted
@@ -80,19 +79,13 @@ func TestLocalRaiseAndRecovery(t *testing.T) {
 	}}
 	receiver := sess.ExprRecvBind(sess.ExprCloseDone[int])
 	sender := kont.ExprThen(kont.ExprPerform(read), sess.ExprSendThen(1, sess.ExprCloseDone("sent")))
-	_, result, cause := sess.RunErrorExpr[error](receiver, sender)
-	if cause == nil || *cause != nil || !result.IsLeft() {
-		t.Fatalf("nil raise = %v, cause = %v", result, cause)
-	}
+	pair := sess.RunErrorExpr[error](receiver, sender)
+	requireFailure(t, pair, nil, sess.Discarded, sess.Failed)
 
 	// Catch locally before communicating the recovery value.
 	recovered := kont.CatchError(kont.Perform(read), func(error) kont.Eff[int] { return kont.Pure(7) })
 	send := kont.Bind(recovered, func(v int) kont.Eff[string] {
 		return sess.SendThen(v, sess.CloseDone("sent"))
 	})
-	got, sent, cause := sess.RunError[error](sess.RecvBind(sess.CloseDone[int]), send)
-	requireNoSessionThrow(t, cause)
-	if got != kont.Right[error](7) || sent != kont.Right[error]("sent") {
-		t.Fatalf("after recovery = %v, %v", got, sent)
-	}
+	requireValues(t, sess.RunError[error](sess.RecvBind(sess.CloseDone[int]), send), 7, "sent")
 }

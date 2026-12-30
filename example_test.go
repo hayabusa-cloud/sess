@@ -68,7 +68,7 @@ func ExampleAdvance_backpressure() {
 	// [1 2 3 4 5]
 }
 
-// Check the shared cause before reading either local result.
+// Check for a failure before using both values.
 func ExampleRunErrorExpr() {
 	type RequestError struct{ Reason string }
 
@@ -81,13 +81,12 @@ func ExampleRunErrorExpr() {
 			return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
 		})
 
-		a, b, thrown := sess.RunErrorExpr[RequestError](client, server)
-		if thrown != nil {
-			fmt.Println(thrown.Reason)
+		result := sess.RunErrorExpr[RequestError](client, server)
+		if cause, failed := result.Cause(); failed {
+			fmt.Println(cause.Reason)
 			continue
 		}
-		reply, _ := a.GetRight()
-		status, _ := b.GetRight()
+		reply, status, _ := result.Values()
 		fmt.Println(reply, status)
 	}
 	// Output:

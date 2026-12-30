@@ -161,9 +161,7 @@ fmt.Println(message) // hello
 
 ロール内で失敗する可能性のある操作には [`sess.Local[E, A]`](local_test.go#L16) を使います。`Eval` が `Right` を返すと、ロールは `A` 型の値を受け取って処理を再開します。`Left` を返すと、`E` 型のエラーが送出されます。
 
-`RunError` と `RunErrorExpr` は、どちらかのロールが `Left` で終了した時点で停止します。指定した型に一致する未捕捉のエラーのほか、独自のエラー操作も `Left` を返せます。
-
-**まず `thrown` を確認してください。** nil なら両方のロールが正常に終了しています。nil 以外なら `*thrown` が中止の原因です。もう一方のロールがまだ待機中なら、ランナーはそのサスペンションを破棄します。このロールの結果は `Either` のゼロ値で、こちらも `Left` になります。
+`RunError` と `RunErrorExpr` は、ペア全体の結果を一つの [`sess.Result`](result.go) として返します。両方のロールが成功すると、`Values()` で両方の値を取得できます。どちらかのロールが `Left` で終了した時点で、ペアの実行は停止します。このとき、エラーが nil でも `Cause()` はエラーと `true` を返します。
 
 反復のたびに二つのロールを新しく組み立てます。サーバーは `42` を受け取ると応答を返します。`-1` を受け取ると、クライアントが応答を待っている間にエラーを送出します。
 
@@ -179,13 +177,12 @@ for _, n := range []int{42, -1} {
 		return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
 	})
 
-	a, b, thrown := sess.RunErrorExpr[RequestError](client, server)
-	if thrown != nil {
-		fmt.Println(thrown.Reason)
+	result := sess.RunErrorExpr[RequestError](client, server)
+	if cause, failed := result.Cause(); failed {
+		fmt.Println(cause.Reason)
 		continue
 	}
-	reply, _ := a.GetRight()
-	status, _ := b.GetRight()
+	reply, status, _ := result.Values()
 	fmt.Println(reply, status)
 }
 // Output:
@@ -193,7 +190,9 @@ for _, n := range []int{42, -1} {
 // negative request
 ```
 
-型付きエラーをステップごとに扱うには、`StepError[E]` に Expr のロールを渡します。Cont のロールは先に `sess.Reify(role)` で変換します。`AdvanceError[E]` は呼び出すたびに 1 つの操作を試みます。**結果を読むのは `next` が nil のときだけです。** [受信がブロックした場合](example_test.go#L99)は、再試行用に同じサスペンションが返ります。再試行が成功しても、次のステップで `Throw` を処理する必要がある場合があります。
+[`First()` と `Second()`](result_test.go#L15) は引数の順に各ロールの結果を返します。`-1` の場合、サーバーは `sess.Failed`、応答を待っていたクライアントは `sess.Discarded` になります。すでに成功したロールは、返した値と `sess.Succeeded` の状態を保持します。
+
+型付きエラーをステップごとに扱うには、`StepError[E]` に Expr のロールを渡します。Cont のロールは先に `sess.Reify(role)` で変換します。`AdvanceError[E]` は呼び出すたびに 1 つの操作を試みます。**結果を読むのは `next` が nil のときだけです。** [受信がブロックした場合](example_test.go#L98)は、再試行用に同じサスペンションが返ります。再試行が成功しても、次のステップで `Throw` を処理する必要がある場合があります。
 
 ```go
 ep, _ := sess.New()

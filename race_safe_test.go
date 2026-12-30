@@ -26,27 +26,8 @@ func TestRunCloseOnlyRaceSafe(t *testing.T) {
 }
 
 func TestRunErrorCloseOnlyRaceSafe(t *testing.T) {
-	left, right, thrown := sess.RunError[string](
-		sess.CloseDone("left"),
-		sess.CloseDone("right"),
-	)
-	if thrown != nil {
-		t.Fatalf("expected nil thrown, got %v", *thrown)
-	}
-	if !left.IsRight() {
-		t.Fatal("left expected Right, got Left")
-	}
-	if !right.IsRight() {
-		t.Fatal("right expected Right, got Left")
-	}
-	leftValue, _ := left.GetRight()
-	rightValue, _ := right.GetRight()
-	if leftValue != "left" {
-		t.Fatalf("left got %q, want %q", leftValue, "left")
-	}
-	if rightValue != "right" {
-		t.Fatalf("right got %q, want %q", rightValue, "right")
-	}
+	pair := sess.RunError[string](sess.CloseDone("left"), sess.CloseDone("right"))
+	requireValues(t, pair, "left", "right")
 }
 
 func TestExecReflectCloseOnlyRaceSafe(t *testing.T) {

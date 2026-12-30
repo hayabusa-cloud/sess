@@ -39,9 +39,9 @@ func TestPairedRunnersRetryAfterBothRolesWait(t *testing.T) {
 	})
 	t.Run("RunErrorExpr", func(t *testing.T) {
 		send := &delayedSend{Send: Send[int]{Value: 42}, firstErr: blocked}
-		sent, received, thrown := RunErrorExpr[string](kont.ExprPerform(send), kont.ExprPerform(Recv[int]{}))
-		if got, ok := received.GetRight(); thrown != nil || !sent.IsRight() || !ok || got != 42 {
-			t.Fatalf("sent=%v received=%v thrown=%v", sent, received, thrown)
+		pair := RunErrorExpr[string](kont.ExprPerform(send), kont.ExprPerform(Recv[int]{}))
+		if _, got, ok := pair.Values(); !ok || got != 42 {
+			t.Fatalf("Values = (_, %d, %t), want (_, 42, true)", got, ok)
 		}
 		if send.calls != 2 {
 			t.Fatalf("send attempts = %d, want 2", send.calls)

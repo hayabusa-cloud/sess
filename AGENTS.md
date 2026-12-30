@@ -6,7 +6,9 @@ Package sess runs two roles over a pair of in-memory endpoints. Start by writing
 - [Schedule one operation](agents/advance.md) with `kont.Step` or `sess.Step` followed by `sess.Advance`. On `iox.ErrWouldBlock`, keep the same suspension until the peer makes progress on that queue.
 - [Transfer ownership](agents/ownership.md) when sending shared storage or delegating an endpoint. Use a reply to acknowledge processing.
 
-Give each endpoint and pending suspension one owner at a time. Call `Discard` once if you abandon a live suspension. Retire the endpoint after `Close`. Build a fresh role for each run that uses fused Expr constructors. Check `thrown` before reading either result of `RunError` or `RunErrorExpr`.
+Give each endpoint and pending suspension one owner at a time. Call `Discard` once if you abandon a live suspension. Retire the endpoint after `Close`. Build a fresh role for each run that uses fused Expr constructors.
+
+For `RunError` and `RunErrorExpr`, use `result.Values()` when both roles must succeed. On failure, `result.Cause()` gives the error. `result.First()` and `result.Second()` distinguish the failed role from a peer that succeeded or was discarded.
 
 ## Working with the stack
 

@@ -129,11 +129,7 @@ func TestLoopStepAnswer(t *testing.T) {
 		return sess.RecvBind(sess.CloseDone[int])
 	})
 
-	result, state, cause := sess.RunError[string](sender, receiver)
-	requireNoSessionThrow(t, cause)
-	if result != kont.Right[string](42) || state != kont.Right[string](0) {
-		t.Fatalf("role result = %v, next state = %v, want Right(42) and Right(0)", result, state)
-	}
+	requireValues(t, sess.RunError[string](sender, receiver), 42, 0)
 }
 
 func TestLoopDeepPureStackSafe(t *testing.T) {

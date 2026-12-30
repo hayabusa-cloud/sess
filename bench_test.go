@@ -495,10 +495,9 @@ func BenchmarkErrorPath(b *testing.B) {
 		server := sess.RecvBind(func(s string) kont.Eff[string] {
 			return sess.CloseDone(s)
 		})
-		left, right, thrown := sess.RunError[string](client, server)
-		want := kont.Right[string]("recovered")
-		if thrown != nil || left != want || right != want {
-			b.Fatalf("recovery returned (%v, %v, %v)", left, right, thrown)
+		left, right, ok := sess.RunError[string](client, server).Values()
+		if !ok || left != "recovered" || right != "recovered" {
+			b.Fatalf("recovery returned (%v, %v, %t)", left, right, ok)
 		}
 	}
 }
