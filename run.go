@@ -13,10 +13,12 @@ import (
 // both results. It interleaves the roles on the calling goroutine.
 // As in [RunExpr], it panics on a queue deadlock.
 func Run[A, B any](a kont.Eff[A], b kont.Eff[B]) (A, B) {
-	resultA, suspA := kont.Step(a)
-	resultB, suspB := kont.Step(b)
+	var p rolePair[A, B]
+	defer p.discard()
+	p.resultA, p.suspA = kont.Step(a)
+	p.resultB, p.suspB = kont.Step(b)
 	epA, epB := New()
-	return runPair(epA, epB, resultA, suspA, resultB, suspB)
+	return p.run("Run", epA, epB)
 }
 
 // RunExpr creates a session pair, runs both Expr-world protocols, and
@@ -26,41 +28,60 @@ func Run[A, B any](a kont.Eff[A], b kont.Eff[B]) (A, B) {
 // round without progress. Only these two roles can change the queues.
 func RunExpr[A, B any](a kont.Expr[A], b kont.Expr[B]) (A, B) {
 	epA, epB := New()
-	resultA, suspA := Step[A](a)
-	resultB, suspB := Step[B](b)
-	return runPair(epA, epB, resultA, suspA, resultB, suspB)
+	var p rolePair[A, B]
+	defer p.discard()
+	p.resultA, p.suspA = Step(a)
+	p.resultB, p.suspB = Step(b)
+	return p.run("RunExpr", epA, epB)
 }
 
-func runPair[A, B any](epA, epB *Endpoint, resultA A, suspA *kont.Suspension[A], resultB B, suspB *kont.Suspension[B]) (A, B) {
+// The pair owns each suspension as soon as its role yields it. Starting
+// the second role can panic while the first is already suspended.
+type rolePair[A, B any] struct {
+	resultA A
+	resultB B
+	suspA   *kont.Suspension[A]
+	suspB   *kont.Suspension[B]
+}
+
+func (p *rolePair[A, B]) discard() {
+	if p.suspA != nil {
+		p.suspA.Discard()
+	}
+	if p.suspB != nil {
+		p.suspB.Discard()
+	}
+}
+
+func (p *rolePair[A, B]) run(runner string, epA, epB *Endpoint) (A, B) {
 	var bo iox.Backoff
-	defer func() { discardPair(suspA, suspB) }()
 
-	sopA := pendingDispatcher(suspA)
-	sopB := pendingDispatcher(suspB)
+	sopA := pendingDispatcher(runner, p.suspA)
+	sopB := pendingDispatcher(runner, p.suspB)
 
-	for suspA != nil || suspB != nil {
+	for p.suspA != nil || p.suspB != nil {
 		var pass pairPass
-		if suspA != nil {
+		if p.suspA != nil {
 			if v, ok := pass.dispatch(&epA.ctx, sopA); ok {
-				resultA, suspA = suspA.Resume(v)
-				sopA = pendingDispatcher(suspA)
+				p.resultA, p.suspA = p.suspA.Resume(v)
+				sopA = pendingDispatcher(runner, p.suspA)
 				pass.progress = true
 			}
 		}
-		if suspB != nil {
+		if p.suspB != nil {
 			if v, ok := pass.dispatch(&epB.ctx, sopB); ok {
-				resultB, suspB = suspB.Resume(v)
-				sopB = pendingDispatcher(suspB)
+				p.resultB, p.suspB = p.suspB.Resume(v)
+				sopB = pendingDispatcher(runner, p.suspB)
 				pass.progress = true
 			}
 		}
 		if pass.progress {
 			bo.Reset()
 		} else {
-			pass.wait(&bo, suspA == nil, suspB == nil)
+			pass.wait(&bo, p.suspA == nil, p.suspB == nil)
 		}
 	}
-	return resultA, resultB
+	return p.resultA, p.resultB
 }
 
 type pairPass struct {
@@ -100,23 +121,14 @@ func (p pairPass) wait(bo *iox.Backoff, firstDone, secondDone bool) {
 	panic("sess: both roles blocked on session queues")
 }
 
-func discardPair[A, B any](a *kont.Suspension[A], b *kont.Suspension[B]) {
-	if a != nil {
-		a.Discard()
-	}
-	if b != nil {
-		b.Discard()
-	}
-}
-
 // A completed role can release its last operation while its peer continues.
-func pendingDispatcher[R any](susp *kont.Suspension[R]) sessionDispatcher {
+func pendingDispatcher[R any](runner string, susp *kont.Suspension[R]) sessionDispatcher {
 	if susp == nil {
 		return nil
 	}
 	sop, ok := susp.Op().(sessionDispatcher)
 	if !ok {
-		panic("sess: unhandled effect in RunExpr")
+		panic("sess: unhandled effect in " + runner)
 	}
 	return sop
 }

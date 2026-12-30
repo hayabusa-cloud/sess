@@ -161,9 +161,7 @@ A draft becomes current only when it enters the printer’s inbox. The editor ca
 
 Use [`sess.Local[E, A]`](local_test.go#L16) for a fallible operation within a role. Its `Eval` function returns `Right` to resume the role with a value of type `A` or `Left` to raise an error of type `E`.
 
-`RunError` and `RunErrorExpr` stop at the first final `Left`. An uncaught error of the expected type or a custom error operation can produce that result.
-
-**Check `thrown` first.** If it is nil, both roles succeeded. Otherwise, `*thrown` holds the cause. If the peer was still waiting, the runner discarded its suspension. The peer’s zero-value `Either` also reports `Left`.
+`RunError` and `RunErrorExpr` return one [`sess.Result`](result.go) for the pair. `Values()` returns both values if both roles succeed. The first final `Left` stops the pair. `Cause()` then returns the error and `true`, even when the error is nil.
 
 Each iteration creates a fresh pair of roles. The server replies to `42`. For `-1`, it throws an error while the client is waiting for a reply.
 
@@ -179,13 +177,12 @@ for _, n := range []int{42, -1} {
 		return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
 	})
 
-	a, b, thrown := sess.RunErrorExpr[RequestError](client, server)
-	if thrown != nil {
-		fmt.Println(thrown.Reason)
+	result := sess.RunErrorExpr[RequestError](client, server)
+	if cause, failed := result.Cause(); failed {
+		fmt.Println(cause.Reason)
 		continue
 	}
-	reply, _ := a.GetRight()
-	status, _ := b.GetRight()
+	reply, status, _ := result.Values()
 	fmt.Println(reply, status)
 }
 // Output:
@@ -193,7 +190,9 @@ for _, n := range []int{42, -1} {
 // negative request
 ```
 
-To step through a role with typed errors, pass an Expr role to `StepError[E]`. Convert a Cont role first with `sess.Reify(role)`. Each call to `AdvanceError[E]` tries one operation. **Read the result only when `next` is nil.** A [blocked receive](example_test.go#L99) returns the same suspension for retry. The retry can succeed and leave a `Throw` for the next step.
+[`First()` and `Second()`](result_test.go#L15) follow argument order. For `-1`, the server reports `sess.Failed` and the waiting client reports `sess.Discarded`. A role that already succeeded keeps its value and reports `sess.Succeeded`.
+
+To step through a role with typed errors, pass an Expr role to `StepError[E]`. Convert a Cont role first with `sess.Reify(role)`. Each call to `AdvanceError[E]` tries one operation. **Read the result only when `next` is nil.** A [blocked receive](example_test.go#L98) returns the same suspension for retry. The retry can succeed and leave a `Throw` for the next step.
 
 ```go
 ep, _ := sess.New()

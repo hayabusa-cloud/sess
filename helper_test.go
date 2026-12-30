@@ -41,6 +41,32 @@ func advanceOne[R any](t *testing.T, ep *sess.Endpoint, op kont.Expr[R]) R {
 	return value
 }
 
+func requireBlocked[R any](t *testing.T, ep *sess.Endpoint, pending *kont.Suspension[R]) *kont.Suspension[R] {
+	t.Helper()
+	if pending == nil {
+		t.Fatal("expected a pending operation")
+	}
+	_, retry, err := sess.Advance(ep, pending)
+	if !iox.IsWouldBlock(err) || retry != pending {
+		t.Fatalf("advance returned (%p, %v), want (%p, ErrWouldBlock)", retry, err, pending)
+	}
+	return retry
+}
+
+func requireCloseResult[R comparable](t *testing.T, ep *sess.Endpoint, pending *kont.Suspension[R], want R) {
+	t.Helper()
+	if pending == nil {
+		t.Fatal("role finished before Close")
+	}
+	if _, ok := pending.Op().(sess.Close); !ok {
+		t.Fatalf("expected Close, got %T", pending.Op())
+	}
+	got, next, err := sess.Advance(ep, pending)
+	if err != nil || next != nil || got != want {
+		t.Fatalf("close returned (%v, %p, %v), want (%v, nil, nil)", got, next, err, want)
+	}
+}
+
 func requireEmptyPayloadQueue(t *testing.T, receiver *sess.Endpoint) {
 	t.Helper()
 	_, pending := sess.Step(kont.ExprPerform(sess.Recv[any]{}))

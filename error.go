@@ -149,61 +149,66 @@ func ExecErrorExpr[E, R any](ep *Endpoint, protocol kont.Expr[R]) kont.Either[E,
 	return kont.Right[E](r)
 }
 
-// RunError applies [Reify] to each role before calling [RunErrorExpr].
+// RunError applies [Reify] and [StepError] to each role in argument order.
 // A callback that ends a role without calling its continuation supplies
 // that role's local value. Inside [kont.CatchError], the body and recovery
 // follow the answer rules of [kont.RunError].
 // RunError uses a fresh [kont.ErrorContext] for each direct error dispatch.
-// Check the third result before reading either role's result. As in
-// [RunErrorExpr], it panics on a queue deadlock.
-func RunError[E, A, B any](a kont.Eff[A], b kont.Eff[B]) (kont.Either[E, A], kont.Either[E, B], *E) {
-	return RunErrorExpr[E](Reify(a), Reify(b))
+// The [Result] follows argument order. As in [RunErrorExpr], a queue
+// deadlock causes a panic.
+func RunError[E, A, B any](a kont.Eff[A], b kont.Eff[B]) Result[E, A, B] {
+	var p rolePair[kont.Either[E, A], kont.Either[E, B]]
+	defer p.discard()
+	p.resultA, p.suspA = StepError[E](Reify(a))
+	p.resultB, p.suspB = StepError[E](Reify(b))
+	epA, epB := New()
+	return runErrorPair("RunError", &p, epA, epB)
 }
 
 // RunErrorExpr runs both protocols on a fresh endpoint pair. The calling
 // goroutine drives both roles. As in [AdvanceError], each error operation
 // the runner dispatches directly gets a fresh [kont.ErrorContext].
 //
-// The first role to finish with Left ends the session. The third result
-// points to that error, even if its value is zero. A nil pointer means
-// both roles succeeded.
-//
-// Check this pointer before interpreting either local result. A peer that
-// already finished keeps its Right result. If the peer is still pending,
-// the runner discards its suspension and returns the zero [kont.Either]
-// for that peer. This value also reports Left.
-//
 // A final Right ends only that role. Its peer can still use queued messages.
+// The first final Left stops the pair and supplies [Result.Cause]. The
+// runner preserves a successful peer's value and discards a pending peer.
+// [Result.First] reports on a and [Result.Second] reports on b.
+//
 // As in [RunExpr], RunErrorExpr panics if every unfinished role waits
 // on a queue for a full round without progress.
-func RunErrorExpr[E, A, B any](a kont.Expr[A], b kont.Expr[B]) (kont.Either[E, A], kont.Either[E, B], *E) {
+func RunErrorExpr[E, A, B any](a kont.Expr[A], b kont.Expr[B]) Result[E, A, B] {
 	epA, epB := New()
-	resultA, suspA := StepError[E, A](a)
-	resultB, suspB := StepError[E, B](b)
+	var p rolePair[kont.Either[E, A], kont.Either[E, B]]
+	defer p.discard()
+	p.resultA, p.suspA = StepError[E](a)
+	p.resultB, p.suspB = StepError[E](b)
+	return runErrorPair("RunErrorExpr", &p, epA, epB)
+}
 
-	defer func() { discardPair(suspA, suspB) }()
-
+func runErrorPair[E, A, B any](runner string, p *rolePair[kont.Either[E, A], kont.Either[E, B]], epA, epB *Endpoint) Result[E, A, B] {
 	var bo iox.Backoff
-	for suspA != nil || suspB != nil {
+	for p.suspA != nil || p.suspB != nil {
 		var pass pairPass
-		if suspA != nil {
+		if p.suspA != nil {
 			var err error
-			resultA, suspA, err = advanceError(epA, suspA, &pass)
+			p.resultA, p.suspA, err = advanceError(runner, epA, p.suspA, &pass)
 			if err == nil {
-				if suspA == nil && resultA.IsLeft() {
-					errVal, _ := resultA.GetLeft()
-					return resultA, resultB, &errVal
+				if p.suspA == nil && p.resultA.IsLeft() {
+					cause, _ := p.resultA.GetLeft()
+					peer, status := peerResult(p.resultB, p.suspB != nil)
+					return Result[E, A, B]{cause: cause, firstStatus: Failed, second: peer, secondStatus: status}
 				}
 				pass.progress = true
 			}
 		}
-		if suspB != nil {
+		if p.suspB != nil {
 			var err error
-			resultB, suspB, err = advanceError(epB, suspB, &pass)
+			p.resultB, p.suspB, err = advanceError(runner, epB, p.suspB, &pass)
 			if err == nil {
-				if suspB == nil && resultB.IsLeft() {
-					errVal, _ := resultB.GetLeft()
-					return resultA, resultB, &errVal
+				if p.suspB == nil && p.resultB.IsLeft() {
+					cause, _ := p.resultB.GetLeft()
+					peer, status := peerResult(p.resultA, p.suspA != nil)
+					return Result[E, A, B]{cause: cause, secondStatus: Failed, first: peer, firstStatus: status}
 				}
 				pass.progress = true
 			}
@@ -211,10 +216,22 @@ func RunErrorExpr[E, A, B any](a kont.Expr[A], b kont.Expr[B]) (kont.Either[E, A
 		if pass.progress {
 			bo.Reset()
 		} else {
-			pass.wait(&bo, suspA == nil, suspB == nil)
+			pass.wait(&bo, p.suspA == nil, p.suspB == nil)
 		}
 	}
-	return resultA, resultB, nil
+	first, _ := p.resultA.GetRight()
+	second, _ := p.resultB.GetRight()
+	return Result[E, A, B]{first: first, second: second}
+}
+
+// At the first failure, any peer that already finished must have succeeded.
+func peerResult[E, R any](result kont.Either[E, R], pending bool) (R, RoleStatus) {
+	if pending {
+		var zero R
+		return zero, Discarded
+	}
+	value, _ := result.GetRight()
+	return value, Succeeded
 }
 
 // StepError runs a protocol to its first return or operation. A return yields
@@ -238,8 +255,8 @@ func (rightFrame[E, R]) Unwind(v kont.Erased) (kont.Erased, kont.Frame) {
 // AdvanceError tries one suspended operation on the endpoint. On
 // [iox.ErrWouldBlock] it returns the same suspension for retry. A successful
 // step may yield another operation. Read the [kont.Either] only when the
-// returned suspension is nil. As with [Advance], one owner serializes
-// attempts with discard.
+// returned suspension is nil. Follow the ownership rules of [Advance].
+// Reusing a consumed suspension can repeat a queue action or error callback.
 //
 // AdvanceError passes a fresh [kont.ErrorContext] to the suspended error
 // operation. [kont.Catch] runs its body and any recovery within this
@@ -248,10 +265,10 @@ func (rightFrame[E, R]) Unwind(v kont.Erased) (kont.Erased, kont.Frame) {
 // At role level, a matching [kont.Throw] or a terminal DispatchError answer
 // discards the suspension and returns the result described by [ExecError].
 func AdvanceError[E, R any](ep *Endpoint, susp *kont.Suspension[kont.Either[E, R]]) (kont.Either[E, R], *kont.Suspension[kont.Either[E, R]], error) {
-	return advanceError(ep, susp, nil)
+	return advanceError("AdvanceError", ep, susp, nil)
 }
 
-func advanceError[E, R any](ep *Endpoint, susp *kont.Suspension[kont.Either[E, R]], pass *pairPass) (kont.Either[E, R], *kont.Suspension[kont.Either[E, R]], error) {
+func advanceError[E, R any](runner string, ep *Endpoint, susp *kont.Suspension[kont.Either[E, R]], pass *pairPass) (kont.Either[E, R], *kont.Suspension[kont.Either[E, R]], error) {
 	// Session ops: non-blocking dispatch
 	op := susp.Op()
 	if sop, ok := op.(sessionDispatcher); ok {
@@ -277,5 +294,5 @@ func advanceError[E, R any](ep *Endpoint, susp *kont.Suspension[kont.Either[E, R
 		susp.Discard()
 		return errorAnswer[E, R](&ctx, v), nil, nil
 	}
-	panic("sess: unhandled effect in AdvanceError")
+	panic("sess: unhandled effect in " + runner)
 }

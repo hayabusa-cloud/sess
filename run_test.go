@@ -75,11 +75,7 @@ func TestPairedRunnersDrainAfterPeerReturn(t *testing.T) {
 	exit := errorExit{value: kont.Right[string]("done")}
 	finish := kont.ExprThen(kont.ExprPerform(exit), kont.ExprReturn("skipped"))
 	send := sess.ExprSelectLThen(sess.ExprSendThen(7, finish))
-	price, status, cause := sess.RunErrorExpr[string](receive, send)
-	requireNoSessionThrow(t, cause)
-	if price != kont.Right[string](7) || status != kont.Right[string]("done") {
-		t.Fatalf("after final Right = %v, %v", price, status)
-	}
+	requireValues(t, sess.RunErrorExpr[string](receive, send), 7, "done")
 }
 
 func TestPairedRunnersBothRolesBlocked(t *testing.T) {
@@ -137,11 +133,7 @@ func TestPairedRunnersRetryFullQueue(t *testing.T) {
 	for range 4 {
 		recv = kont.ExprThen(kont.ExprPerform(delay), recv)
 	}
-	sent, last, cause := sess.RunErrorExpr[string](send, recv)
-	requireNoSessionThrow(t, cause)
-	if sent != kont.Right[string]("sent") || last != kont.Right[string](5) {
-		t.Fatalf("after retry = %v, %v", sent, last)
-	}
+	requireValues(t, sess.RunErrorExpr[string](send, recv), "sent", 5)
 }
 
 func TestPairedRunnersDrainFullQueues(t *testing.T) {
@@ -159,5 +151,119 @@ func TestPairedRunnersDrainFullQueues(t *testing.T) {
 	a, b := sess.Run(exchange(10), exchange(20))
 	if a != 24 || b != 14 {
 		t.Fatalf("last messages = (%d, %d), want (24, 14)", a, b)
+	}
+}
+
+func TestPairedRunnersDiscardOnStartupPanic(t *testing.T) {
+	const abort = "second role stopped"
+	frame := kont.MapFrame[int, int]{F: func(int) int { panic(abort) }, Next: kont.ReturnFrame{}}
+	second := kont.Expr[int]{Frame: frame.AsFrame()}
+	for _, tc := range []struct {
+		name string
+		run  func(kont.Expr[int])
+	}{
+		{"Run", func(first kont.Expr[int]) {
+			sess.Run(sess.Reflect(first), sess.Reflect(second))
+		}},
+		{"RunExpr", func(first kont.Expr[int]) {
+			sess.RunExpr(first, second)
+		}},
+		{"RunError", func(first kont.Expr[int]) {
+			sess.RunError[string](sess.Reflect(first), sess.Reflect(second))
+		}},
+		{"RunErrorExpr", func(first kont.Expr[int]) {
+			sess.RunErrorExpr[string](first, second)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A copy of a pending Reify shares the same one-shot invocation.
+			suffix := sess.Reify(kont.Perform(sess.Recv[int]{}))
+			func() {
+				defer func() {
+					if got := recover(); got != abort {
+						t.Fatalf("panic = %v, want %q", got, abort)
+					}
+				}()
+				tc.run(sess.ExprSendThen(1, suffix))
+			}()
+			requireDiscardedSuffix(t, suffix)
+		})
+	}
+}
+
+func TestPairedRunnersDiscardAfterProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(kont.Expr[int], kont.Expr[int]) sess.Result[string, int, int]
+	}{
+		{"RunError", func(a, b kont.Expr[int]) sess.Result[string, int, int] {
+			return sess.RunError[string](sess.Reflect(a), sess.Reflect(b))
+		}},
+		{"RunErrorExpr", sess.RunErrorExpr[string, int, int]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// In either order the receiver gets one message before the sender
+			// throws. Only its new suspension owns the reified suffix.
+			roles := func() (sender, receiver, suffix kont.Expr[int]) {
+				sender = sess.ExprSendThen(1, kont.ExprThrowError[string, int]("stop"))
+				suffix = sess.Reify(kont.Perform(sess.Recv[int]{}))
+				receiver = sess.ExprRecvBind(func(n int) kont.Expr[int] {
+					if n != 1 {
+						t.Fatalf("received %d, want 1", n)
+					}
+					// Both resume and discard consume the suffix. Only resume runs the map.
+					reply := kont.ExprMap(kont.ExprPerform(sess.Send[int]{Value: 2}), func(ack struct{}) struct{} {
+						t.Error("resumed the pending reply after peer failure")
+						return ack
+					})
+					return kont.ExprThen(reply, suffix)
+				})
+				return sender, receiver, suffix
+			}
+			send, recv, suffix := roles()
+			requireFailure(t, tc.run(send, recv), "stop", sess.Failed, sess.Discarded)
+			requireDiscardedSuffix(t, suffix)
+
+			send, recv, suffix = roles()
+			requireFailure(t, tc.run(recv, send), "stop", sess.Discarded, sess.Failed)
+			requireDiscardedSuffix(t, suffix)
+		})
+	}
+}
+
+func requireDiscardedSuffix(t *testing.T, suffix kont.Expr[int]) {
+	t.Helper()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("pending suffix was still usable after discard")
+		}
+	}()
+	if _, pending := sess.Step(suffix); pending != nil {
+		pending.Discard()
+	}
+}
+
+func TestPairedRunnersUnhandledEffectAfterSend(t *testing.T) {
+	// A string throw is unhandled both without an error handler and
+	// with a handler for a different type.
+	send := sess.SendThen(1, kont.ThrowError[string, int]("stop"))
+	recv := kont.Perform(sess.Recv[int]{})
+	for _, tc := range []struct {
+		name string
+		run  func()
+	}{
+		{"Run", func() { sess.Run(send, recv) }},
+		{"RunExpr", func() { sess.RunExpr(sess.Reify(send), sess.Reify(recv)) }},
+		{"RunError", func() { sess.RunError[int](send, recv) }},
+		{"RunErrorExpr", func() { sess.RunErrorExpr[int](sess.Reify(send), sess.Reify(recv)) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if got, want := recover(), "sess: unhandled effect in "+tc.name; got != want {
+					t.Fatalf("panic = %v, want %q", got, want)
+				}
+			}()
+			tc.run()
+		})
 	}
 }

@@ -16,7 +16,9 @@ Send a `*sess.Endpoint` over a separate session. Stop using the delegated endpoi
 | Send enqueues the pointer | The endpoint is in transit until dequeue. |
 | Receive dequeues the pointer | The recipient can use it with its original peer. |
 
-The recipient may dequeue before the sender’s `Advance` returns. Plan how to finish or recover an in-flight handoff if either role stops. Local `Close`, discard and paired abort leave prior queue actions intact.
+The recipient can [use the endpoint while the sender is still resuming](../protocol_test.go#L130). Local `Close`, discard and paired abort leave prior queue actions intact.
+
+With `RunError` or `RunErrorExpr`, a discarded role may already have received the endpoint. If the handoff is still queued when the pair stops, the caller has no access to the pair’s private inbox. When recovery matters, keep an independently driven receiver on a separate session and arrange who will retire the delegated endpoint.
 
 [Follow the delegated endpoint](../deleg_test.go#L15) through its first message.
 
@@ -36,5 +38,5 @@ The editor [compares draft pointers](../approval_example_test.go#L62) to decide 
 The editor checks approval and queues the choice in one turn. The choice always fits because the draft’s choice queue is unused. If the application allows a reviewer change between those steps, [check permission again](advance.md#integrate-a-driver) before sending.
 
 ```sh
-GOWORK=off go test -timeout=120s -run '^(ExampleRun|ExampleEndpoint_delegation|ExampleAdvance_approval|TestApproval.*|TestDelegStepping|TestDelegThreePartyChain)$' -v .
+GOWORK=off go test -timeout=120s -run '^(ExampleRun|ExampleEndpoint_delegation|ExampleAdvance_approval|TestApproval.*|TestDelegationBeforeAdvanceReturns|TestDelegStepping|TestDelegThreePartyChain)$' -v .
 ```

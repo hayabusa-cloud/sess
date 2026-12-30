@@ -7,7 +7,6 @@ package sess_test
 import (
 	"testing"
 
-	"code.hybscloud.com/iox"
 	"code.hybscloud.com/kont"
 	"code.hybscloud.com/sess"
 )
@@ -26,27 +25,8 @@ func TestRunCloseOnlyRaceSafe(t *testing.T) {
 }
 
 func TestRunErrorCloseOnlyRaceSafe(t *testing.T) {
-	left, right, thrown := sess.RunError[string](
-		sess.CloseDone("left"),
-		sess.CloseDone("right"),
-	)
-	if thrown != nil {
-		t.Fatalf("expected nil thrown, got %v", *thrown)
-	}
-	if !left.IsRight() {
-		t.Fatal("left expected Right, got Left")
-	}
-	if !right.IsRight() {
-		t.Fatal("right expected Right, got Left")
-	}
-	leftValue, _ := left.GetRight()
-	rightValue, _ := right.GetRight()
-	if leftValue != "left" {
-		t.Fatalf("left got %q, want %q", leftValue, "left")
-	}
-	if rightValue != "right" {
-		t.Fatalf("right got %q, want %q", rightValue, "right")
-	}
+	pair := sess.RunError[string](sess.CloseDone("left"), sess.CloseDone("right"))
+	requireValues(t, pair, "left", "right")
 }
 
 func TestExecReflectCloseOnlyRaceSafe(t *testing.T) {
@@ -85,370 +65,164 @@ func TestContStepOpsRaceSafe(t *testing.T) {
 	t.Run("send", func(t *testing.T) {
 		ep, _ := sess.New()
 		_, susp := sess.Step(sess.Reify(sess.SendThen(1, sess.CloseDone("done"))))
-		if susp == nil {
-			t.Fatal("expected suspension")
-		}
-		if _, ok := susp.Op().(sess.Send[int]); !ok {
-			t.Fatalf("expected Send[int], got %T", susp.Op())
+		if susp == nil || susp.Op() != (sess.Send[int]{Value: 1}) {
+			t.Fatal("expected Send(1)")
 		}
 		_, next, err := sess.Advance(ep, susp)
 		if err != nil {
-			t.Fatalf("advance send: %v", err)
+			t.Fatal(err)
 		}
-		if next == nil {
-			t.Fatal("expected close suspension")
-		}
-		if _, ok := next.Op().(sess.Close); !ok {
-			t.Fatalf("expected Close, got %T", next.Op())
-		}
+		requireCloseResult(t, ep, next, "done")
 	})
 
 	t.Run("recv", func(t *testing.T) {
-		epA, epB := sess.New()
-		_, recvSusp := kont.Step(sess.RecvBind(func(n int) kont.Eff[int] {
+		receiver, sender := sess.New()
+		_, recv := kont.Step(sess.RecvBind(func(n int) kont.Eff[int] {
 			return sess.CloseDone(n + 1)
 		}))
-		if recvSusp == nil {
-			t.Fatal("expected recv suspension")
+		retry := requireBlocked(t, receiver, recv)
+		advanceOne(t, sender, kont.ExprPerform(sess.Send[int]{Value: 41}))
+		result, next, err := sess.Advance(receiver, retry)
+		if err != nil || result != 0 {
+			t.Fatalf("receive before Close = (%d, %v), want (0, nil)", result, err)
 		}
-		_, retry, err := sess.Advance(epA, recvSusp)
-		if retry != recvSusp || !iox.IsWouldBlock(err) {
-			t.Fatalf("empty receive returned (%p, %v), want original suspension and backpressure", retry, err)
-		}
-		advanceOne(t, epB, kont.ExprPerform(sess.Send[int]{Value: 41}))
-		result, next, err := sess.Advance(epA, retry)
-		if err != nil {
-			t.Fatalf("advance recv: %v", err)
-		}
-		if result != 0 {
-			t.Fatalf("recv result got %d, want 0 before close", result)
-		}
-		if next == nil {
-			t.Fatal("expected close suspension")
-		}
-		if _, ok := next.Op().(sess.Close); !ok {
-			t.Fatalf("expected Close, got %T", next.Op())
-		}
-		result, next, err = sess.Advance(epA, next)
-		if err != nil {
-			t.Fatalf("advance close: %v", err)
-		}
-		if next != nil {
-			t.Fatal("expected completion")
-		}
-		if result != 42 {
-			t.Fatalf("got %d, want 42", result)
-		}
+		requireCloseResult(t, receiver, next, 42)
 	})
 
-	t.Run("select-left", func(t *testing.T) {
-		ep, _ := sess.New()
-		_, susp := sess.Step(sess.Reify(sess.SelectLThen(sess.CloseDone("left"))))
-		if susp == nil {
-			t.Fatal("expected select suspension")
-		}
-		if _, ok := susp.Op().(sess.SelectL); !ok {
-			t.Fatalf("expected SelectL, got %T", susp.Op())
-		}
-		_, next, err := sess.Advance(ep, susp)
-		if err != nil {
-			t.Fatalf("advance select-left: %v", err)
-		}
-		if next == nil {
-			t.Fatal("expected close suspension")
-		}
-		if _, ok := next.Op().(sess.Close); !ok {
-			t.Fatalf("expected Close, got %T", next.Op())
-		}
-	})
+	for _, tc := range []struct {
+		branch     string
+		choice     kont.Operation
+		selectRole kont.Eff[string]
+	}{
+		{"left", sess.SelectL{}, sess.SelectLThen(sess.CloseDone("left"))},
+		{"right", sess.SelectR{}, sess.SelectRThen(sess.CloseDone("right"))},
+	} {
+		t.Run("select-offer-"+tc.branch, func(t *testing.T) {
+			sender, receiver := sess.New()
+			_, offer := sess.Step(sess.Reify(sess.OfferBranch(
+				func() kont.Eff[string] { return sess.CloseDone("left") },
+				func() kont.Eff[string] { return sess.CloseDone("right") },
+			)))
+			if offer == nil || offer.Op() != (sess.Offer{}) {
+				t.Fatal("expected Offer")
+			}
+			retry := requireBlocked(t, receiver, offer)
+			_, selectOp := sess.Step(sess.Reify(tc.selectRole))
+			if selectOp == nil || selectOp.Op() != tc.choice {
+				t.Fatalf("expected %T", tc.choice)
+			}
+			_, closing, err := sess.Advance(sender, selectOp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireCloseResult(t, sender, closing, tc.branch)
 
-	t.Run("select-right", func(t *testing.T) {
-		ep, _ := sess.New()
-		_, susp := sess.Step(sess.Reify(sess.SelectRThen(sess.CloseDone("right"))))
-		if susp == nil {
-			t.Fatal("expected select suspension")
-		}
-		if _, ok := susp.Op().(sess.SelectR); !ok {
-			t.Fatalf("expected SelectR, got %T", susp.Op())
-		}
-		_, next, err := sess.Advance(ep, susp)
-		if err != nil {
-			t.Fatalf("advance select-right: %v", err)
-		}
-		if next == nil {
-			t.Fatal("expected close suspension")
-		}
-		if _, ok := next.Op().(sess.Close); !ok {
-			t.Fatalf("expected Close, got %T", next.Op())
-		}
-	})
+			result, next, err := sess.Advance(receiver, retry)
+			if err != nil || result != "" {
+				t.Fatalf("offer before Close = (%q, %v), want an empty result and nil error", result, err)
+			}
+			requireCloseResult(t, receiver, next, tc.branch)
+		})
+	}
+}
 
-	t.Run("offer-left", func(t *testing.T) {
-		epA, epB := sess.New()
-		_, offerSusp := sess.Step(sess.Reify(sess.OfferBranch(
-			func() kont.Eff[string] { return sess.CloseDone("left") },
-			func() kont.Eff[string] { return sess.CloseDone("right") },
-		)))
-		if offerSusp == nil {
-			t.Fatal("expected offer suspension")
-		}
-		_, selectSusp := sess.Step(sess.ExprSelectLThen(sess.ExprCloseDone(struct{}{})))
-		if selectSusp == nil {
-			t.Fatal("expected select suspension")
-		}
-		if _, _, err := sess.Advance(epB, selectSusp); err != nil {
-			t.Fatalf("advance peer select: %v", err)
-		}
-		result, next, err := sess.Advance(epA, offerSusp)
-		if err != nil {
-			t.Fatalf("advance offer: %v", err)
-		}
-		if result != "" {
-			t.Fatalf("offer result got %q, want empty before close", result)
-		}
-		if next == nil {
-			t.Fatal("expected close suspension")
-		}
-		if _, ok := next.Op().(sess.Close); !ok {
-			t.Fatalf("expected Close, got %T", next.Op())
-		}
-		result, next, err = sess.Advance(epA, next)
-		if err != nil {
-			t.Fatalf("advance close: %v", err)
-		}
-		if next != nil {
-			t.Fatal("expected completion")
-		}
-		if result != "left" {
-			t.Fatalf("got %q, want %q", result, "left")
-		}
-	})
-
-	t.Run("offer-right", func(t *testing.T) {
-		epA, epB := sess.New()
-		_, offerSusp := sess.Step(sess.Reify(sess.OfferBranch(
-			func() kont.Eff[string] { return sess.CloseDone("left") },
-			func() kont.Eff[string] { return sess.CloseDone("right") },
-		)))
-		if offerSusp == nil {
-			t.Fatal("expected offer suspension")
-		}
-		_, selectSusp := sess.Step(sess.ExprSelectRThen(sess.ExprCloseDone(struct{}{})))
-		if selectSusp == nil {
-			t.Fatal("expected select suspension")
-		}
-		if _, _, err := sess.Advance(epB, selectSusp); err != nil {
-			t.Fatalf("advance peer select: %v", err)
-		}
-		result, next, err := sess.Advance(epA, offerSusp)
-		if err != nil {
-			t.Fatalf("advance offer: %v", err)
-		}
-		if result != "" {
-			t.Fatalf("offer result got %q, want empty before close", result)
-		}
-		if next == nil {
-			t.Fatal("expected close suspension")
-		}
-		if _, ok := next.Op().(sess.Close); !ok {
-			t.Fatalf("expected Close, got %T", next.Op())
-		}
-		result, next, err = sess.Advance(epA, next)
-		if err != nil {
-			t.Fatalf("advance close: %v", err)
-		}
-		if next != nil {
-			t.Fatal("expected completion")
-		}
-		if result != "right" {
-			t.Fatalf("got %q, want %q", result, "right")
-		}
-	})
+// Supply replies directly to check the expression independently of the queues.
+func checkExprReply[O interface {
+	kont.Op[O, A]
+	comparable
+}, A any, R comparable](t *testing.T, role kont.Expr[R], op O, reply A, want R) {
+	t.Helper()
+	_, pending := sess.Step(role)
+	if pending == nil || pending.Op() != op {
+		t.Fatalf("expected pending %#v", op)
+	}
+	result, closing := pending.Resume(reply)
+	var zero R
+	if result != zero || closing == nil || closing.Op() != (sess.Close{}) {
+		t.Fatalf("reply to %T returned (%v, %p), want a zero result and pending Close", op, result, closing)
+	}
+	got, next := closing.Resume(struct{}{})
+	if next != nil || got != want {
+		t.Fatalf("close returned (%v, %p), want (%v, nil)", got, next, want)
+	}
 }
 
 func TestExprStepAndResumeRaceSafe(t *testing.T) {
 	t.Run("send", func(t *testing.T) {
-		_, susp := sess.Step(sess.ExprSendThen(1, sess.ExprCloseDone("done")))
-		if susp == nil {
-			t.Fatal("expected suspension")
-		}
-		if _, ok := susp.Op().(sess.Send[int]); !ok {
-			t.Fatalf("expected Send[int], got %T", susp.Op())
-		}
+		role := sess.ExprSendThen(1, sess.ExprCloseDone("done"))
+		checkExprReply(t, role, sess.Send[int]{Value: 1}, struct{}{}, "done")
 	})
-
 	t.Run("recv", func(t *testing.T) {
-		_, susp := sess.Step(sess.ExprRecvBind(func(n int) kont.Expr[int] {
-			return sess.ExprCloseDone(n + 1)
-		}))
-		if susp == nil {
-			t.Fatal("expected recv suspension")
-		}
-		result, next := susp.Resume(41)
-		if result != 0 {
-			t.Fatalf("recv result got %d, want 0 before close", result)
-		}
-		if next == nil {
-			t.Fatal("expected close suspension")
-		}
-		if _, ok := next.Op().(sess.Close); !ok {
-			t.Fatalf("expected Close, got %T", next.Op())
-		}
+		role := sess.ExprRecvBind(func(n int) kont.Expr[int] { return sess.ExprCloseDone(n + 1) })
+		checkExprReply(t, role, sess.Recv[int]{}, 41, 42)
 	})
-
 	t.Run("select-left", func(t *testing.T) {
-		_, susp := sess.Step(sess.ExprSelectLThen(sess.ExprCloseDone("left")))
-		if susp == nil {
-			t.Fatal("expected select suspension")
-		}
-		if _, ok := susp.Op().(sess.SelectL); !ok {
-			t.Fatalf("expected SelectL, got %T", susp.Op())
-		}
+		role := sess.ExprSelectLThen(sess.ExprCloseDone("left"))
+		checkExprReply(t, role, sess.SelectL{}, struct{}{}, "left")
 	})
-
 	t.Run("select-right", func(t *testing.T) {
-		_, susp := sess.Step(sess.ExprSelectRThen(sess.ExprCloseDone("right")))
-		if susp == nil {
-			t.Fatal("expected select suspension")
-		}
-		if _, ok := susp.Op().(sess.SelectR); !ok {
-			t.Fatalf("expected SelectR, got %T", susp.Op())
-		}
+		role := sess.ExprSelectRThen(sess.ExprCloseDone("right"))
+		checkExprReply(t, role, sess.SelectR{}, struct{}{}, "right")
 	})
-
+	offer := func() kont.Expr[string] {
+		return sess.ExprOfferBranch(
+			func() kont.Expr[string] { return sess.ExprCloseDone("left") },
+			func() kont.Expr[string] { return sess.ExprCloseDone("right") },
+		)
+	}
 	t.Run("offer-left", func(t *testing.T) {
-		_, susp := sess.Step(sess.ExprOfferBranch(
-			func() kont.Expr[string] { return sess.ExprCloseDone("left") },
-			func() kont.Expr[string] { return sess.ExprCloseDone("right") },
-		))
-		if susp == nil {
-			t.Fatal("expected offer suspension")
-		}
-		result, next := susp.Resume(kont.Left[struct{}, struct{}](struct{}{}))
-		if result != "" {
-			t.Fatalf("offer result got %q, want empty before close", result)
-		}
-		if next == nil {
-			t.Fatal("expected close suspension")
-		}
-		if _, ok := next.Op().(sess.Close); !ok {
-			t.Fatalf("expected Close, got %T", next.Op())
-		}
+		checkExprReply(t, offer(), sess.Offer{}, kont.Left[struct{}, struct{}](struct{}{}), "left")
 	})
-
 	t.Run("offer-right", func(t *testing.T) {
-		_, susp := sess.Step(sess.ExprOfferBranch(
-			func() kont.Expr[string] { return sess.ExprCloseDone("left") },
-			func() kont.Expr[string] { return sess.ExprCloseDone("right") },
-		))
-		if susp == nil {
-			t.Fatal("expected offer suspension")
-		}
-		result, next := susp.Resume(kont.Right[struct{}](struct{}{}))
-		if result != "" {
-			t.Fatalf("offer result got %q, want empty before close", result)
-		}
-		if next == nil {
-			t.Fatal("expected close suspension")
-		}
-		if _, ok := next.Op().(sess.Close); !ok {
-			t.Fatalf("expected Close, got %T", next.Op())
-		}
+		checkExprReply(t, offer(), sess.Offer{}, kont.Right[struct{}](struct{}{}), "right")
 	})
 }
 
 func TestAdvanceWouldBlockRaceSafe(t *testing.T) {
+	checkFull := func(t *testing.T, role kont.Expr[struct{}]) {
+		t.Helper()
+		ep, _ := sess.New()
+		_, pending := sess.Step(role)
+		for i := range 4 {
+			_, next, err := sess.Advance(ep, pending)
+			if err != nil || next == nil {
+				t.Fatalf("advance %d returned (%p, %v), want another operation", i+1, next, err)
+			}
+			pending = next
+		}
+		if !requireBlocked(t, ep, pending).TryDiscard() {
+			t.Fatal("full queue consumed the pending operation")
+		}
+	}
 	t.Run("send-full", func(t *testing.T) {
-		ep, _ := sess.New()
-		protocol := sess.ExprSendThen(1,
-			sess.ExprSendThen(2,
-				sess.ExprSendThen(3,
-					sess.ExprSendThen(4,
-						sess.ExprSendThen(5, sess.ExprCloseDone(struct{}{})),
-					),
-				),
-			),
-		)
-		_, susp := sess.Step(protocol)
-		for i := 0; i < 4; i++ {
-			if _, next, err := sess.Advance(ep, susp); err != nil {
-				t.Fatalf("advance send %d: %v", i+1, err)
-			} else {
-				susp = next
-			}
+		role := sess.ExprCloseDone(struct{}{})
+		for i := 5; i > 0; i-- {
+			role = sess.ExprSendThen(i, role)
 		}
-		if _, retry, err := sess.Advance(ep, susp); err == nil {
-			t.Fatal("expected ErrWouldBlock on full send queue")
-		} else if retry != susp {
-			t.Fatal("expected same suspension on WouldBlock")
-		}
+		checkFull(t, role)
 	})
-
 	t.Run("select-left-full", func(t *testing.T) {
-		ep, _ := sess.New()
-		protocol := sess.ExprSelectLThen(
-			sess.ExprSelectLThen(
-				sess.ExprSelectLThen(
-					sess.ExprSelectLThen(
-						sess.ExprSelectLThen(sess.ExprCloseDone(struct{}{})),
-					),
-				),
-			),
-		)
-		_, susp := sess.Step(protocol)
-		for i := 0; i < 4; i++ {
-			if _, next, err := sess.Advance(ep, susp); err != nil {
-				t.Fatalf("advance select-left %d: %v", i+1, err)
-			} else {
-				susp = next
-			}
+		role := sess.ExprCloseDone(struct{}{})
+		for range 5 {
+			role = sess.ExprSelectLThen(role)
 		}
-		if _, retry, err := sess.Advance(ep, susp); err == nil {
-			t.Fatal("expected ErrWouldBlock on full select-left queue")
-		} else if retry != susp {
-			t.Fatal("expected same suspension on WouldBlock")
-		}
+		checkFull(t, role)
 	})
-
 	t.Run("select-right-full", func(t *testing.T) {
-		ep, _ := sess.New()
-		protocol := sess.ExprSelectRThen(
-			sess.ExprSelectRThen(
-				sess.ExprSelectRThen(
-					sess.ExprSelectRThen(
-						sess.ExprSelectRThen(sess.ExprCloseDone(struct{}{})),
-					),
-				),
-			),
-		)
-		_, susp := sess.Step(protocol)
-		for i := 0; i < 4; i++ {
-			if _, next, err := sess.Advance(ep, susp); err != nil {
-				t.Fatalf("advance select-right %d: %v", i+1, err)
-			} else {
-				susp = next
-			}
+		role := sess.ExprCloseDone(struct{}{})
+		for range 5 {
+			role = sess.ExprSelectRThen(role)
 		}
-		if _, retry, err := sess.Advance(ep, susp); err == nil {
-			t.Fatal("expected ErrWouldBlock on full select-right queue")
-		} else if retry != susp {
-			t.Fatal("expected same suspension on WouldBlock")
-		}
+		checkFull(t, role)
 	})
-
 	t.Run("offer-empty", func(t *testing.T) {
 		ep, _ := sess.New()
-		_, susp := sess.Step(sess.Reify(sess.OfferBranch(
+		_, offer := sess.Step(sess.Reify(sess.OfferBranch(
 			func() kont.Eff[string] { return sess.CloseDone("left") },
 			func() kont.Eff[string] { return sess.CloseDone("right") },
 		)))
-		if susp == nil {
-			t.Fatal("expected offer suspension")
-		}
-		if _, retry, err := sess.Advance(ep, susp); err == nil {
-			t.Fatal("expected ErrWouldBlock on empty offer queue")
-		} else if retry != susp {
-			t.Fatal("expected same suspension on WouldBlock")
+		if !requireBlocked(t, ep, offer).TryDiscard() {
+			t.Fatal("empty queue consumed the pending offer")
 		}
 	})
 }

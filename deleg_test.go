@@ -139,63 +139,35 @@ func TestExprDelegAcceptRoundtrip(t *testing.T) {
 }
 
 func TestDelegStepping(t *testing.T) {
-	skipRace(t)
-	// Step through delegation via manual Step+Advance
-	subA, subB := sess.New()
-
-	// C receives on subB
-	cDone := make(chan int)
-	go func() {
-		result := sess.ExecExpr(subB, sess.ExprRecvBind(func(n int) kont.Expr[int] {
-			return sess.ExprCloseDone(n)
-		}))
-		cDone <- result
-	}()
-
-	epA, epB := sess.New()
-
-	// Step both sides — should suspend on Send/Recv
-	delegator := sess.ExprSendThen(subA, sess.ExprCloseDone("deleg"))
-	resultA, suspA := sess.Step[string](delegator)
-	if suspA == nil {
-		t.Fatalf("expected suspension on Send, got %v", resultA)
-	}
-
-	acceptor := sess.ExprRecvBind(func(ep *sess.Endpoint) kont.Expr[string] {
-		sess.ExecExpr(ep, sess.ExprSendThen(99, sess.ExprCloseDone[struct{}](struct{}{})))
+	sender, receiver := sess.New()
+	endpoint, peer := sess.New()
+	accept := sess.ExprRecvBind(func(got *sess.Endpoint) kont.Expr[string] {
+		if got != endpoint {
+			t.Fatalf("received endpoint %p, want %p", got, endpoint)
+		}
+		advanceOne(t, got, kont.ExprPerform(sess.Send[int]{Value: 99}))
+		advanceOne(t, got, kont.ExprPerform(sess.Close{}))
 		return sess.ExprCloseDone("accepted")
 	})
-	resultB, suspB := sess.Step[string](acceptor)
-	if suspB == nil {
-		t.Fatalf("expected suspension on Recv, got %v", resultB)
-	}
 
-	// Advance both sides manually
-	for suspA != nil || suspB != nil {
-		if suspA != nil {
-			var err error
-			resultA, suspA, err = sess.Advance(epA, suspA)
-			if err != nil {
-				continue
-			}
-		}
-		if suspB != nil {
-			var err error
-			resultB, suspB, err = sess.Advance(epB, suspB)
-			if err != nil {
-				continue
-			}
-		}
+	// The receiver runs first. Only a sender turn can enable its retry.
+	_, receive := sess.Step(accept)
+	retry := requireBlocked(t, receiver, receive)
+	_, send := sess.Step(sess.ExprSendThen(endpoint, sess.ExprCloseDone("delegated")))
+	_, closing, err := sess.Advance(sender, send)
+	if err != nil {
+		t.Fatal(err)
 	}
-	cResult := <-cDone
+	requireCloseResult(t, sender, closing, "delegated")
 
-	if resultA != "deleg" {
-		t.Fatalf("A got %q, want %q", resultA, "deleg")
+	// The queued endpoint is still available after the sender closes.
+	_, closing, err = sess.Advance(receiver, retry)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if resultB != "accepted" {
-		t.Fatalf("B got %q, want %q", resultB, "accepted")
+	requireCloseResult(t, receiver, closing, "accepted")
+	if got := advanceOne(t, peer, kont.ExprPerform(sess.Recv[int]{})); got != 99 {
+		t.Fatalf("delegated message = %d, want 99", got)
 	}
-	if cResult != 99 {
-		t.Fatalf("C got %d, want 99", cResult)
-	}
+	advanceOne(t, peer, kont.ExprPerform(sess.Close{}))
 }

@@ -161,9 +161,7 @@ Un borrador solo sustituye al anterior cuando entra en la cola de la impresora. 
 
 Usa [`sess.Local[E, A]`](local_test.go#L16) para una operación que pueda fallar dentro de un rol. Su función `Eval` devuelve `Right` para reanudar el rol con un valor de tipo `A` o `Left` para lanzar un error de tipo `E`.
 
-`RunError` y `RunErrorExpr` se detienen en cuanto un rol termina con `Left`. Este resultado puede proceder de un error del tipo esperado que quede sin capturar o de una operación de error personalizada.
-
-**Comprueba primero `thrown`.** Si el puntero es nil, ambos roles terminaron con éxito. En caso contrario, `*thrown` contiene la causa. Si el otro rol seguía esperando, el ejecutor descartó su suspensión. El valor cero de `Either` que recibe ese rol también indica `Left`.
+`RunError` y `RunErrorExpr` devuelven un solo [`sess.Result`](result.go) para el par. `Values()` devuelve ambos valores si los dos roles terminan con éxito. Cuando un rol termina con `Left`, la ejecución del par se detiene. `Cause()` devuelve entonces el error y `true`, incluso si el error es nil.
 
 Cada iteración crea un nuevo par de roles. El servidor responde a `42`. Si recibe `-1`, lanza un error mientras el cliente espera la respuesta.
 
@@ -179,13 +177,12 @@ for _, n := range []int{42, -1} {
 		return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
 	})
 
-	a, b, thrown := sess.RunErrorExpr[RequestError](client, server)
-	if thrown != nil {
-		fmt.Println(thrown.Reason)
+	result := sess.RunErrorExpr[RequestError](client, server)
+	if cause, failed := result.Cause(); failed {
+		fmt.Println(cause.Reason)
 		continue
 	}
-	reply, _ := a.GetRight()
-	status, _ := b.GetRight()
+	reply, status, _ := result.Values()
 	fmt.Println(reply, status)
 }
 // Output:
@@ -193,7 +190,9 @@ for _, n := range []int{42, -1} {
 // negative request
 ```
 
-Para gestionar errores tipados paso a paso, pasa un rol Expr a `StepError[E]`. Si el rol es Cont, conviértelo primero con `sess.Reify(role)`. Cada llamada a `AdvanceError[E]` intenta una sola operación. **Lee el resultado solo cuando `next` sea nil.** Si [la recepción se bloquea](example_test.go#L99), la llamada devuelve la misma suspensión para volver a intentarlo. El reintento puede tener éxito y dejar un `Throw` para el paso siguiente.
+[`First()` y `Second()`](result_test.go#L15) siguen el orden de los argumentos. Para `-1`, el servidor indica `sess.Failed` y el cliente que espera la respuesta indica `sess.Discarded`. Un rol que ya había terminado con éxito conserva su valor e indica `sess.Succeeded`.
+
+Para gestionar errores tipados paso a paso, pasa un rol Expr a `StepError[E]`. Si el rol es Cont, conviértelo primero con `sess.Reify(role)`. Cada llamada a `AdvanceError[E]` intenta una sola operación. **Lee el resultado solo cuando `next` sea nil.** Si [la recepción se bloquea](example_test.go#L98), la llamada devuelve la misma suspensión para volver a intentarlo. El reintento puede tener éxito y dejar un `Throw` para el paso siguiente.
 
 ```go
 ep, _ := sess.New()

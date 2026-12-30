@@ -60,9 +60,9 @@
 // [Reify] a Cont role first. [AdvanceError] returns a final Left for a
 // matching uncaught throw.
 //
-// [RunError] and [RunErrorExpr] stop at the first final Left. Check the
-// third result first. A non-nil pointer holds the error, even when the
-// error itself is nil. The runner keeps a completed peer's Right result.
-// If the peer is still pending, the runner discards its suspension. The
-// peer's zero-value [code.hybscloud.com/kont.Either] also reports Left.
+// [RunError] and [RunErrorExpr] return one [Result] for the pair.
+// [Result.Values] returns both values on success. The first final Left
+// stops the pair and supplies [Result.Cause], even if the error is nil.
+// [Result.First] and [Result.Second] identify the failed role and show
+// whether its peer succeeded or was discarded while still pending.
 package sess

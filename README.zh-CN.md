@@ -161,9 +161,7 @@ fmt.Println(message) // hello
 
 在角色内部执行可能失败的操作时，可以使用 [`sess.Local[E, A]`](local_test.go#L16)。其 `Eval` 函数返回 `Right` 时，角色拿到类型为 `A` 的值并继续执行。返回 `Left` 时，操作会抛出类型为 `E` 的错误。
 
-只要有一方以 `Left` 结束，`RunError` 和 `RunErrorExpr` 就会停止。类型匹配且未被捕获的错误和自定义错误操作都可能产生这一结果。
-
-**先检查 `thrown`。** 如果它为 nil，双方都已成功结束。否则，`*thrown` 是中止原因。如果另一方仍在等待，运行器会丢弃其挂起对象。此时另一方返回的是 `Either` 的零值，也会显示为 `Left`。
+`RunError` 和 `RunErrorExpr` 返回一个 [`sess.Result`](result.go)，其中包含双方的执行结果。双方都成功时，`Values()` 返回双方的值。只要有一方以 `Left` 结束，运行器就会停止执行。此时，即使错误值为 nil，`Cause()` 也会返回该错误和 `true`。
 
 每次循环都会重新构建两个角色。服务端收到 `42` 时正常回复，收到 `-1` 时则在客户端等待回复期间抛出错误。
 
@@ -179,13 +177,12 @@ for _, n := range []int{42, -1} {
 		return sess.ExprSendThen(fmt.Sprintf("got %d", n), sess.ExprCloseDone("ok"))
 	})
 
-	a, b, thrown := sess.RunErrorExpr[RequestError](client, server)
-	if thrown != nil {
-		fmt.Println(thrown.Reason)
+	result := sess.RunErrorExpr[RequestError](client, server)
+	if cause, failed := result.Cause(); failed {
+		fmt.Println(cause.Reason)
 		continue
 	}
-	reply, _ := a.GetRight()
-	status, _ := b.GetRight()
+	reply, status, _ := result.Values()
 	fmt.Println(reply, status)
 }
 // Output:
@@ -193,7 +190,9 @@ for _, n := range []int{42, -1} {
 // negative request
 ```
 
-单步处理类型化错误时，将 Expr 角色传给 `StepError[E]`。如果是 Cont 角色，先用 `sess.Reify(role)` 转换。每次调用 `AdvanceError[E]` 只尝试一个操作。**仅在 `next` 为 nil 时读取结果。** [接收受阻](example_test.go#L99)时，调用会返回原来的挂起对象供重试。即使重试成功，下一步也可能还要处理 `Throw`。
+[`First()` 和 `Second()`](result_test.go#L15) 按参数顺序返回各自的执行结果。请求值为 `-1` 时，服务端的状态为 `sess.Failed`，等待回复的客户端状态为 `sess.Discarded`。如果一方已经成功结束，就会保留其返回值，状态仍为 `sess.Succeeded`。
+
+单步处理类型化错误时，将 Expr 角色传给 `StepError[E]`。如果是 Cont 角色，先用 `sess.Reify(role)` 转换。每次调用 `AdvanceError[E]` 只尝试一个操作。**仅在 `next` 为 nil 时读取结果。** [接收受阻](example_test.go#L98)时，调用会返回原来的挂起对象供重试。即使重试成功，下一步也可能还要处理 `Throw`。
 
 ```go
 ep, _ := sess.New()
