@@ -40,10 +40,12 @@ To return `R` directly on an existing endpoint, use `sess.ExecErrorExpr[E](ep, s
 
 `kont.CatchError[E, A]` runs its body and recovery separately with `kont.RunError[E, A]`, even when you reify the whole role. A callback that ends either computation must return a `kont.Either[E, A]` or a bare nil. For `CatchError[string, int]`, `return 41` panics. With `return kont.Right[string](41)`, [the role continues with 41](../error_test.go#L691).
 
+`sess.Loop[S, A]` reifies each step separately. A callback that ends a step supplies a `kont.Either[S, A]`. A bare `nil` [starts another iteration with the zero state](../rec_test.go#L112). To exit the loop and continue the role with `v`, return `kont.Right[S, A](v)`. If `A` is an interface, inferring the concrete type of `v` can produce the wrong answer type and panic.
+
 ## Check the roles
 
 [Compare an accepted request with a rejected one](../example_test.go#L72) and [check both branches](../session_test.go#L184).
 
 ```sh
-GOWORK=off go test -timeout=120s -run '^(ExampleRun|ExampleRunExpr|ExampleRunErrorExpr|ExampleLocal|TestLocalRaiseAndRecovery|TestPairedRunners.*|TestSelectOfferLeft|TestSelectOfferRight|TestLoopCounter|TestErrorRunnersNilThrow|TestErrorRunnersNormalNil|Test(Exec|Run)Error(Expr)?CatchRecovery|TestErrorRunnerLocalAnswer|TestExecErrorExpr(CatchAnswer|ReifiedLocalAnswer))$' -v .
+GOWORK=off go test -timeout=120s -run '^(ExampleRun|ExampleRunExpr|ExampleRunErrorExpr|ExampleLocal|TestLocalRaiseAndRecovery|TestPairedRunners.*|TestSelectOfferLeft|TestSelectOfferRight|TestLoop(Counter|StepAnswer)|TestErrorRunnersNilThrow|TestErrorRunnersNormalNil|Test(Exec|Run)Error(Expr)?CatchRecovery|TestErrorRunnerLocalAnswer|TestExecErrorExpr(CatchAnswer|ReifiedLocalAnswer))$' -v .
 ```

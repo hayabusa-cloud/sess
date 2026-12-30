@@ -109,6 +109,33 @@ func TestLoopImmediateTermination(t *testing.T) {
 	}
 }
 
+func TestLoopStepAnswer(t *testing.T) {
+	type decision = kont.Either[int, int]
+	loop := sess.Loop(1, func(state int) kont.Eff[decision] {
+		stop := kont.Suspend(func(func(int) kont.Resumed) kont.Resumed {
+			if state == 1 {
+				return nil // The zero decision is Left(0).
+			}
+			return kont.Right[int](41)
+		})
+		// Each callback skips the 99 after the send has committed.
+		return sess.SendThen(state, kont.Then(stop, kont.Pure(kont.Right[int](99))))
+	})
+	sender := kont.Map(loop, func(n int) int { return n + 1 })
+	receiver := sess.RecvBind(func(first int) kont.Eff[int] {
+		if first != 1 {
+			t.Fatalf("initial state = %d, want 1", first)
+		}
+		return sess.RecvBind(sess.CloseDone[int])
+	})
+
+	result, state, cause := sess.RunError[string](sender, receiver)
+	requireNoSessionThrow(t, cause)
+	if result != kont.Right[string](42) || state != kont.Right[string](0) {
+		t.Fatalf("role result = %v, next state = %v, want Right(42) and Right(0)", result, state)
+	}
+}
+
 func TestLoopDeepPureStackSafe(t *testing.T) {
 	const depth = 5000000
 	protocol := sess.Loop(depth, func(i int) kont.Eff[kont.Either[int, int]] {
